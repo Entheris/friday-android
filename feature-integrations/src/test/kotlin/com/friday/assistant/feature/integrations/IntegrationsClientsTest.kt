@@ -31,7 +31,12 @@ class IntegrationsClientsTest {
         assertEquals(1, items.size)
         assertEquals("Artemis II Mission Advances", items.single().title)
         assertEquals("Space & Science", items.single().category)
+        assertEquals("NASA", items.single().source)
         assertTrue(items.single().summary.contains("Lunar flyby"))
+
+        val phItems = client.parseFeedXml(rss.toByteArray(), "https://data.gmanetwork.com/gno/rss/news/feed.xml", 5)
+        assertEquals("Philippines", phItems.single().category)
+        assertEquals("GMA News", phItems.single().source)
     }
 
     @Test

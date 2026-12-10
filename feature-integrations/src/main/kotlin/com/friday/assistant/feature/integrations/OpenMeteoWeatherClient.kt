@@ -47,30 +47,47 @@ class OpenMeteoWeatherClient(
             return@withContext Result.failure(IllegalArgumentException("City name cannot be empty."))
         }
         runCatching {
-            val geoUrl = "${geocodingBaseUrl.trimEnd('/')}/v1/search".toHttpUrl().newBuilder()
-                .addQueryParameter("name", cleanCity)
-                .addQueryParameter("count", "1")
-                .addQueryParameter("language", "en")
-                .addQueryParameter("format", "json")
-                .build()
-
-            val geoBody = httpClient.newCall(Request.Builder().url(geoUrl).get().build()).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("Geocoding failed (HTTP ${resp.code})")
-                resp.body?.string().orEmpty()
-            }
-            val first = json.parseToJsonElement(geoBody).jsonObject["results"]?.jsonArray?.firstOrNull()?.jsonObject
+            val first = geocodeSingle(cleanCity)
+                ?: run {
+                    // Fallback: if user typed "<Name> City" and geocoder prefers "<Name>", retry cleanly
+                    val stripped = cleanCity.replace(Regex("(?i)\\s+city$"), "").trim()
+                    if (stripped.isNotEmpty() && !stripped.equals(cleanCity, ignoreCase = true)) {
+                        geocodeSingle(stripped)
+                    } else {
+                        null
+                    }
+                }
                 ?: throw IllegalStateException("No matching city found for '$cleanCity'.")
 
             val name = first["name"]?.jsonPrimitive?.content ?: cleanCity
+            val admin1 = first["admin1"]?.jsonPrimitive?.content.orEmpty()
             val country = first["country"]?.jsonPrimitive?.content.orEmpty()
             val lat = first["latitude"]?.jsonPrimitive?.doubleOrNull
                 ?: throw IllegalStateException("Missing latitude from geocoding response.")
             val lon = first["longitude"]?.jsonPrimitive?.doubleOrNull
                 ?: throw IllegalStateException("Missing longitude from geocoding response.")
 
-            val label = if (country.isNotBlank()) "$name, $country" else name
+            val label = listOf(name, admin1, country)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(", ")
             fetchByCoordinates(lat, lon, label).getOrThrow()
         }
+    }
+
+    private fun geocodeSingle(query: String): kotlinx.serialization.json.JsonObject? {
+        val geoUrl = "${geocodingBaseUrl.trimEnd('/')}/v1/search".toHttpUrl().newBuilder()
+            .addQueryParameter("name", query)
+            .addQueryParameter("count", "1")
+            .addQueryParameter("language", "en")
+            .addQueryParameter("format", "json")
+            .build()
+
+        val geoBody = httpClient.newCall(Request.Builder().url(geoUrl).get().build()).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("Geocoding failed (HTTP ${resp.code})")
+            resp.body?.string().orEmpty()
+        }
+        return json.parseToJsonElement(geoBody).jsonObject["results"]?.jsonArray?.firstOrNull()?.jsonObject
     }
 
     suspend fun fetchByCoordinates(

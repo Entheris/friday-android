@@ -2,6 +2,13 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.1.1-alpha.1] — Bacolod City Weather & Philippines-Focused News
+
+### Implemented & Verified
+- **Weather City Default & Picker:** Default weather city updated to **Bacolod City** (verified against Open-Meteo geocoding -> `Bacolod City, Western Visayas, Philippines`), with an inline **Weather City** input + preset chips (`Bacolod City`, `Manila`, `Cebu City`, `Iloilo City`, `Davao City`, `Tokyo`, or any city typed or spoken) directly on the Monitor screen and automatic `" City"` geocoding fallback.
+- **Philippines-Focused News Feeds:** Updated default RSS feeds to live-verified Philippine outlets (**GMA News**, **Inquirer**, **Rappler**, **Philstar**) plus **BBC Asia** for regional/global context, with `Philippines` / `Asia & World` category tagging and one-tap filter chips in the Monitor HUD.
+- **Voice & Chat Routing:** `LocalIntentParser` now also matches `"philippines news"`, `"ph news"`, and `"balita"`.
+
 ## [1.1.0-alpha.1] — Owner Voice Lock ("Your Voice Only")
 
 ### Implemented & Unit-Tested

@@ -783,6 +783,22 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         VisualContextRepository.clearFrame()
     }
 
+    fun updateWeatherCityAndRefresh(city: String) {
+        val clean = city.trim()
+        if (clean.isEmpty()) return
+        updateSettings { it.copy(defaultCity = clean) }
+        if (container.settingsFlow.value.optInWeather) {
+            viewModelScope.launch {
+                _uiState.update { it.copy(isRefreshingMonitor = true) }
+                val res = container.refreshWeatherDirect(clean)
+                res.onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = "Weather lookup for '$clean' failed: ${err.message}") }
+                }
+                _uiState.update { it.copy(isRefreshingMonitor = false) }
+            }
+        }
+    }
+
     // --- World Monitor & Weather ---
     fun refreshWorldMonitor() {
         val s = container.settingsFlow.value

@@ -165,6 +165,7 @@ class MainActivity : ComponentActivity() {
                                 onRefresh = viewModel::refreshWorldMonitor,
                                 onToggleWorldMonitorOptIn = { v -> viewModel.updateSettings { it.copy(optInWorldMonitor = v) } },
                                 onToggleWeatherOptIn = { v -> viewModel.updateSettings { it.copy(optInWeather = v) } },
+                                onSelectWeatherCity = viewModel::updateWeatherCityAndRefresh,
                                 onAskFridayAboutHeadline = { prompt ->
                                     viewModel.selectTab(FridayTab.HUD)
                                     viewModel.submitUserPrompt(prompt)

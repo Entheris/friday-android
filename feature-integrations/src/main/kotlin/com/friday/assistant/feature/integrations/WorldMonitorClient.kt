@@ -84,17 +84,16 @@ class WorldMonitorClient(
         if (xmlBytes.isEmpty()) return emptyList()
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
-            // Hardening against XXE attacks
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            isExpandEntityReferences = false
+            // Hardening against XXE attacks while still accepting standard RSS XML feeds
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
         }
         val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
         doc.documentElement.normalize()
 
-        val sourceHost = runCatching {
-            java.net.URI(feedUrl).host?.removePrefix("www.")?.removePrefix("feeds.") ?: feedUrl
-        }.getOrDefault(feedUrl)
+        val sourceLabel = inferSourceLabel(feedUrl)
         val category = inferCategory(feedUrl)
 
         val results = mutableListOf<WorldHeadline>()
@@ -108,7 +107,7 @@ class WorldMonitorClient(
             val desc = childText(el, "description").cleanHtml().take(220)
             val link = childText(el, "link")
             val pub = childText(el, "pubDate")
-            results.add(WorldHeadline(sourceHost, title, desc, link, pub, category))
+            results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category))
         }
 
         // Atom <entry> nodes if RSS yielded nothing
@@ -122,7 +121,7 @@ class WorldMonitorClient(
                 val linkEl = el.getElementsByTagName("link").item(0) as? Element
                 val link = linkEl?.getAttribute("href").orEmpty().ifBlank { childText(el, "link") }
                 val pub = childText(el, "updated").ifBlank { childText(el, "published") }
-                results.add(WorldHeadline(sourceHost, title, desc, link, pub, category))
+                results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category))
             }
         }
 
@@ -134,9 +133,35 @@ class WorldMonitorClient(
         return if (list.length > 0) list.item(0).textContent.orEmpty().trim() else ""
     }
 
+    private fun inferSourceLabel(url: String): String {
+        val l = url.lowercase()
+        return when {
+            l.contains("gmanetwork") -> "GMA News"
+            l.contains("inquirer.net") -> "Inquirer"
+            l.contains("rappler.com") -> "Rappler"
+            l.contains("philstar.com") -> "Philstar"
+            l.contains("mb.com.ph") -> "Manila Bulletin"
+            l.contains("abs-cbn") -> "ABS-CBN News"
+            l.contains("bbc.co.uk") -> "BBC News"
+            l.contains("nasa.gov") -> "NASA"
+            else -> runCatching {
+                java.net.URI(url).host?.removePrefix("www.")?.removePrefix("feeds.") ?: url
+            }.getOrDefault(url)
+        }
+    }
+
     private fun inferCategory(url: String): String {
         val l = url.lowercase()
         return when {
+            l.contains("gmanetwork") ||
+                l.contains("inquirer.net") ||
+                l.contains("rappler.com") ||
+                l.contains("philstar.com") ||
+                l.contains("mb.com.ph") ||
+                l.contains("abs-cbn") ||
+                l.contains("manilatimes") ||
+                l.contains(".ph/") -> "Philippines"
+            l.contains("asia") -> "Asia & World"
             l.contains("nasa") || l.contains("space") -> "Space & Science"
             l.contains("tech") || l.contains("arstechnica") || l.contains("verge") -> "Technology"
             l.contains("sport") || l.contains("esport") -> "Sports"

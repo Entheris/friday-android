@@ -173,12 +173,8 @@ data class AssistantSettings(
     val optInNotifications: Boolean = false,
     val optInWebhooks: Boolean = false,
     val optInLocationForWeather: Boolean = false,
-    val defaultCity: String = "Manila",
-    val customRssFeeds: List<String> = listOf(
-        "https://feeds.bbci.co.uk/news/world/rss.xml",
-        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
-        "https://feeds.arstechnica.com/arstechnica/technology-lab",
-    ),
+    val defaultCity: String = "Bacolod City",
+    val customRssFeeds: List<String> = DEFAULT_PH_FOCUSED_FEEDS,
     val valorantEndpointUrl: String = "",
 ) {
     fun optInMap(): Map<String, Boolean> = mapOf(
@@ -190,6 +186,22 @@ data class AssistantSettings(
         OptInKeys.NOTIFICATIONS to optInNotifications,
         OptInKeys.WEBHOOKS to optInWebhooks,
     )
+
+    companion object {
+        val DEFAULT_PH_FOCUSED_FEEDS = listOf(
+            "https://data.gmanetwork.com/gno/rss/news/feed.xml",
+            "https://newsinfo.inquirer.net/feed",
+            "https://www.rappler.com/feed/",
+            "https://www.philstar.com/rss/headlines",
+            "https://feeds.bbci.co.uk/news/world/asia/rss.xml",
+        )
+
+        val LEGACY_V1_GLOBAL_FEEDS = listOf(
+            "https://feeds.bbci.co.uk/news/world/rss.xml",
+            "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+            "https://feeds.arstechnica.com/arstechnica/technology-lab",
+        )
+    }
 }
 
 object OptInKeys {

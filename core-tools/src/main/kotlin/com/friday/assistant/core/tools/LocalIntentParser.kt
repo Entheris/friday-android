@@ -160,17 +160,24 @@ class LocalIntentParser {
             }
         }
 
-        // 10. World monitor / briefing (video-inspired!)
+        // 10. World monitor / Philippines & global briefing
         if (lower.contains("world monitor") ||
             lower.contains("what's happening around the world") ||
             lower.contains("whats happening around the world") ||
+            lower.contains("philippines news") ||
+            lower.contains("philippine news") ||
+            lower.contains("ph news") ||
+            lower.contains("what's happening in the philippines") ||
+            lower.contains("whats happening in the philippines") ||
+            lower.contains("balita") ||
             lower.contains("world briefing") ||
-            lower == "daily briefing"
+            lower == "daily briefing" ||
+            lower == "news"
         ) {
             return ParsedLocalIntent(
                 toolName = ToolNames.WORLD_MONITOR,
                 arguments = emptyMap(),
-                confidenceReason = "World monitor / global briefing request",
+                confidenceReason = "Philippines & World Monitor briefing request",
             )
         }
 
