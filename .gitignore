@@ -1,0 +1,29 @@
+# Gradle & Android Studio
+.gradle/
+build/
+*/build/
+local.properties
+*.iml
+.idea/
+captures/
+.externalNativeBuild/
+.cxx/
+.kotlin/
+
+# Signed keys / secrets - NEVER commit credentials
+*.jks
+*.keystore
+*.p12
+secrets.properties
+.env
+.env.*
+
+# Build outputs
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# OS
+.DS_Store
+Thumbs.db

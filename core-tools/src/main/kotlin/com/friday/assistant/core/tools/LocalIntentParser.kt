@@ -1,0 +1,236 @@
+package com.friday.assistant.core.tools
+
+data class ParsedLocalIntent(
+    val toolName: String,
+    val arguments: Map<String, String>,
+    val confidenceReason: String,
+)
+
+/**
+ * Deterministic fast-path intent parser for unambiguous local/offline commands.
+ * Returns null for open-ended reasoning requests so [FridayBrain] delegates to an LLM instead of guessing.
+ */
+class LocalIntentParser {
+
+    fun parse(input: String): ParsedLocalIntent? {
+        val raw = input.trim()
+        if (raw.isEmpty()) return null
+        val lower = raw.lowercase()
+
+        // 1. Timer: "set a timer for 5 minutes", "timer 30 seconds"
+        TIMER_REGEX.find(lower)?.let { match ->
+            val amount = match.groupValues[1].toIntOrNull() ?: return@let
+            val unit = match.groupValues[2]
+            val seconds = when {
+                unit.startsWith("h") -> amount * 3600
+                unit.startsWith("m") -> amount * 60
+                else -> amount
+            }
+            val label = match.groupValues.getOrNull(3)?.trim().orEmpty()
+            return ParsedLocalIntent(
+                toolName = ToolNames.SET_TIMER,
+                arguments = buildMap {
+                    put("seconds", seconds.toString())
+                    if (label.isNotEmpty()) put("label", label)
+                },
+                confidenceReason = "Deterministic timer command",
+            )
+        }
+
+        // 2. Alarm: "set an alarm for 7:30 am", "wake me up at 6:00"
+        ALARM_REGEX.find(lower)?.let { match ->
+            var hour = match.groupValues[1].toIntOrNull() ?: return@let
+            val minute = match.groupValues[2].toIntOrNull() ?: 0
+            val ampm = match.groupValues[3]
+            if (ampm == "pm" && hour in 1..11) hour += 12
+            if (ampm == "am" && hour == 12) hour = 0
+            if (hour in 0..23 && minute in 0..59) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.SET_ALARM,
+                    arguments = mapOf("hour" to hour.toString(), "minute" to minute.toString()),
+                    confidenceReason = "Deterministic alarm command",
+                )
+            }
+        }
+
+        // 3. Flashlight
+        if (lower.contains("flashlight") || lower.contains("torch")) {
+            val enable = when {
+                lower.contains("off") || lower.contains("disable") -> "false"
+                lower.contains("on") || lower.contains("enable") -> "true"
+                else -> "toggle"
+            }
+            return ParsedLocalIntent(
+                toolName = ToolNames.TOGGLE_FLASHLIGHT,
+                arguments = mapOf("state" to enable),
+                confidenceReason = "Deterministic flashlight command",
+            )
+        }
+
+        // 4. Explicit memory save: "remember that my wifi password is..." / "remember my favorite team is Sentinels"
+        REMEMBER_REGEX.find(raw)?.let { match ->
+            val factBody = match.groupValues[1].trim()
+            if (factBody.isNotEmpty()) {
+                val split = factBody.split(" is ", " = ", limit = 2)
+                val key = if (split.size == 2) split[0].trim() else "note_${System.currentTimeMillis() % 10000}"
+                val value = if (split.size == 2) split[1].trim() else factBody
+                return ParsedLocalIntent(
+                    toolName = ToolNames.SAVE_MEMORY,
+                    arguments = mapOf("key" to key, "value" to value),
+                    confidenceReason = "Explicit user memory command",
+                )
+            }
+        }
+
+        // 5. Explicit memory recall / forget
+        if (lower.startsWith("what do you remember") || lower == "show memory" || lower == "list memory") {
+            return ParsedLocalIntent(
+                toolName = ToolNames.SEARCH_MEMORY,
+                arguments = mapOf("query" to ""),
+                confidenceReason = "Explicit memory recall command",
+            )
+        }
+        FORGET_REGEX.find(raw)?.let { match ->
+            val key = match.groupValues[1].trim()
+            if (key.equals("everything", ignoreCase = true) || key.equals("all", ignoreCase = true)) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.WIPE_MEMORY,
+                    arguments = emptyMap(),
+                    confidenceReason = "Explicit full memory wipe request",
+                )
+            }
+            if (key.isNotEmpty()) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.FORGET_MEMORY,
+                    arguments = mapOf("key" to key),
+                    confidenceReason = "Explicit memory delete command",
+                )
+            }
+        }
+
+        // 6. Quick notes
+        NOTE_REGEX.find(raw)?.let { match ->
+            val text = match.groupValues[1].trim()
+            if (text.isNotEmpty()) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.ADD_NOTE,
+                    arguments = mapOf("title" to text),
+                    confidenceReason = "Deterministic quick note command",
+                )
+            }
+        }
+        if (lower == "list notes" || lower == "show my notes" || lower == "my notes") {
+            return ParsedLocalIntent(
+                toolName = ToolNames.LIST_NOTES,
+                arguments = emptyMap(),
+                confidenceReason = "Deterministic note listing command",
+            )
+        }
+
+        // 7. Quick calculator for pure arithmetic expressions: "calculate 125 * 48" or "what is 15 + 27"
+        CALC_REGEX.find(lower)?.let { match ->
+            val expr = match.groupValues[1].trim()
+            if (expr.isNotEmpty() && expr.all { it in "0123456789+-*/(). " } && expr.any { it in "+-*/" }) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.CALCULATE,
+                    arguments = mapOf("expression" to expr),
+                    confidenceReason = "Deterministic arithmetic expression",
+                )
+            }
+        }
+
+        // 8. Device status / time
+        if (lower == "what time is it" || lower == "current time" || lower == "time" || lower == "date") {
+            return ParsedLocalIntent(
+                toolName = ToolNames.DEVICE_STATUS,
+                arguments = emptyMap(),
+                confidenceReason = "Deterministic clock & device status request",
+            )
+        }
+
+        // 9. Open app: "open spotify", "launch youtube"
+        OPEN_APP_REGEX.find(raw)?.let { match ->
+            val appName = match.groupValues[1].trim()
+            if (appName.isNotEmpty() && !appName.equals("world monitor", ignoreCase = true)) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.OPEN_APP,
+                    arguments = mapOf("app_name" to appName),
+                    confidenceReason = "Deterministic app launch command",
+                )
+            }
+        }
+
+        // 10. World monitor / briefing (video-inspired!)
+        if (lower.contains("world monitor") ||
+            lower.contains("what's happening around the world") ||
+            lower.contains("whats happening around the world") ||
+            lower.contains("world briefing") ||
+            lower == "daily briefing"
+        ) {
+            return ParsedLocalIntent(
+                toolName = ToolNames.WORLD_MONITOR,
+                arguments = emptyMap(),
+                confidenceReason = "World monitor / global briefing request",
+            )
+        }
+
+        // 11. Weather
+        WEATHER_REGEX.find(raw)?.let { match ->
+            val city = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            return ParsedLocalIntent(
+                toolName = ToolNames.GET_WEATHER,
+                arguments = if (city.isNotEmpty()) mapOf("city" to city) else emptyMap(),
+                confidenceReason = "Weather query",
+            )
+        }
+
+        // 12. Unread notifications summary
+        if (lower.contains("my notifications") || lower.contains("read notifications") || lower.contains("unread notifications")) {
+            return ParsedLocalIntent(
+                toolName = ToolNames.LIST_NOTIFICATIONS,
+                arguments = emptyMap(),
+                confidenceReason = "Notification summary request",
+            )
+        }
+
+        return null
+    }
+
+    companion object {
+        private val TIMER_REGEX = Regex("""(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|labeled)\s+(.+))?""")
+        private val ALARM_REGEX = Regex("""(?:set\s+(?:an\s+)?alarm\s+(?:for\s+)?|wake\s+me\s+(?:up\s+)?at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
+        private val REMEMBER_REGEX = Regex("""(?i)^remember\s+(?:that\s+)?(.+)$""")
+        private val FORGET_REGEX = Regex("""(?i)^forget\s+(?:about\s+)?(.+)$""")
+        private val NOTE_REGEX = Regex("""(?i)^(?:add\s+a?\s*note|take\s+a?\s*note|note\s+down|remind\s+me\s+to)\s*[:\-]?\s*(.+)$""")
+        private val CALC_REGEX = Regex("""^(?:calculate|compute|what\s+is|eval)\s+([0-9+\-*/().\s]+)\??$""")
+        private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,32})$""")
+        private val WEATHER_REGEX = Regex("""(?i)^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:in|for|at)\s+([A-Za-z\s,\-]{2,48}))?\??$""")
+    }
+}
+
+object ToolNames {
+    const val SET_TIMER = "set_timer"
+    const val SET_ALARM = "set_alarm"
+    const val TOGGLE_FLASHLIGHT = "toggle_flashlight"
+    const val OPEN_APP = "open_app"
+    const val DEVICE_STATUS = "device_status"
+    const val CALCULATE = "calculate"
+    const val SAVE_MEMORY = "save_memory"
+    const val SEARCH_MEMORY = "search_memory"
+    const val FORGET_MEMORY = "forget_memory"
+    const val WIPE_MEMORY = "wipe_memory"
+    const val ADD_NOTE = "add_note"
+    const val LIST_NOTES = "list_notes"
+    const val DRAFT_SMS = "draft_sms"
+    const val DRAFT_CALL = "draft_call"
+    const val DRAFT_EMAIL = "draft_email"
+    const val CREATE_CALENDAR_EVENT = "create_calendar_event"
+    const val GET_WEATHER = "get_weather"
+    const val WORLD_MONITOR = "world_monitor"
+    const val WEB_RESEARCH = "web_research"
+    const val TWITCH_STATUS = "twitch_status"
+    const val VALORANT_ESPORTS = "valorant_esports"
+    const val LIST_NOTIFICATIONS = "list_notifications"
+    const val START_SCREEN_SHARE = "start_screen_share"
+    const val RUN_CUSTOM_WEBHOOK = "run_custom_webhook"
+}

@@ -1,0 +1,662 @@
+package com.friday.assistant
+
+import android.app.Application
+import android.content.Intent
+import android.graphics.Bitmap
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.friday.assistant.core.brain.BrainTurnResult
+import com.friday.assistant.core.brain.PendingConfirmationSession
+import com.friday.assistant.core.common.AiProviderType
+import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.AssistantState
+import com.friday.assistant.core.common.ChatMessage
+import com.friday.assistant.core.common.CustomWebhookTool
+import com.friday.assistant.core.common.DeviceCapabilities
+import com.friday.assistant.core.common.DiagnosticEvent
+import com.friday.assistant.core.common.MemoryFact
+import com.friday.assistant.core.common.MessageRole
+import com.friday.assistant.core.common.NoteItem
+import com.friday.assistant.core.common.VisualFrame
+import com.friday.assistant.core.common.VisualSource
+import com.friday.assistant.core.memory.SecretKeys
+import com.friday.assistant.core.tools.ConfirmationRequest
+import com.friday.assistant.core.tools.ToolSpec
+import com.friday.assistant.core.voice.TtsVoiceOption
+import com.friday.assistant.core.voice.WakeWordTemplate
+import com.friday.assistant.feature.integrations.WeatherReport
+import com.friday.assistant.feature.integrations.WorldMonitorSnapshot
+import com.friday.assistant.feature.notifications.CapturedNotification
+import com.friday.assistant.feature.notifications.NotificationRepository
+import com.friday.assistant.feature.vision.FridayProjectionService
+import com.friday.assistant.feature.vision.ProjectionStatus
+import com.friday.assistant.feature.vision.VisualContextRepository
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class FridayTab {
+    HUD,
+    WORLD_MONITOR,
+    MEMORY,
+    TOOLS,
+    SETTINGS,
+}
+
+data class FridayUiState(
+    val selectedTab: FridayTab = FridayTab.HUD,
+    val assistantState: AssistantState = AssistantState.IDLE,
+    val liveCaption: String = "",
+    val statusSubtext: String = "",
+    val amplitude: Float = 0f,
+    val messages: List<ChatMessage> = emptyList(),
+    val memoryFacts: List<MemoryFact> = emptyList(),
+    val notes: List<NoteItem> = emptyList(),
+    val webhooks: List<CustomWebhookTool> = emptyList(),
+    val settings: AssistantSettings = AssistantSettings(),
+    val capabilities: DeviceCapabilities = DeviceCapabilities.genericFallback(),
+    val projectionStatus: ProjectionStatus = ProjectionStatus(),
+    val latestVisualFrame: VisualFrame? = null,
+    val recentNotifications: List<CapturedNotification> = emptyList(),
+    val worldMonitorSnapshot: WorldMonitorSnapshot? = null,
+    val latestWeather: WeatherReport? = null,
+    val pendingConfirmation: ConfirmationRequest? = null,
+    val availableTtsVoices: List<TtsVoiceOption> = emptyList(),
+    val wakeWordTemplates: List<WakeWordTemplate> = emptyList(),
+    val isEnrollingWakeWord: Boolean = false,
+    val wakeWordStatus: String = "",
+    val diagnosticEvents: List<DiagnosticEvent> = emptyList(),
+    val registeredTools: List<ToolSpec> = emptyList(),
+    val telemetryDrawerOpen: Boolean = false,
+    val connectionTestStatus: String = "",
+    val discoveredModels: List<String> = emptyList(),
+    val isRefreshingMonitor: Boolean = false,
+    val hasGeminiKey: Boolean = false,
+    val hasOpenAiKey: Boolean = false,
+    val hasTwitchCreds: Boolean = false,
+    val hasValorantKey: Boolean = false,
+    val bannerMessage: String? = null,
+)
+
+class FridayViewModel(application: Application) : AndroidViewModel(application) {
+    val container = FridayAppContainer(application)
+
+    private var pendingSession: PendingConfirmationSession? = null
+
+    private val _uiState = MutableStateFlow(
+        FridayUiState(
+            settings = container.settingsFlow.value,
+            registeredTools = container.toolRegistry.listSpecs(),
+        ),
+    )
+    val uiState: StateFlow<FridayUiState> = _uiState.asStateFlow()
+
+    init {
+        val initialSettings = container.settingsFlow.value
+        container.voiceController.initializeTts(
+            preferredVoiceName = initialSettings.ttsVoiceName,
+            speechRate = initialSettings.ttsSpeechRate,
+            pitch = initialSettings.ttsPitch,
+        )
+
+        val greeting = container.brain.buildGreeting(initialSettings)
+        _uiState.update {
+            it.copy(
+                liveCaption = greeting,
+                statusSubtext = buildProviderStatusTag(initialSettings),
+                wakeWordTemplates = container.wakeWordProfileStore.loadTemplates(),
+            )
+        }
+
+        refreshCapabilities()
+        refreshSecretFlags()
+        loadPersistedStore()
+        observeReactiveStreams()
+    }
+
+    private fun observeReactiveStreams() {
+        viewModelScope.launch {
+            combine(
+                container.voiceController.isListening,
+                container.voiceController.isSpeaking,
+                container.voiceController.amplitude,
+                container.voiceController.partialTranscript,
+                container.voiceController.availableVoices,
+            ) { listening, speaking, amp, partial, voices ->
+                VoiceSnapshot(listening, speaking, amp, partial, voices)
+            }.collect { v ->
+                _uiState.update { state ->
+                    val nextAssistantState = when {
+                        state.pendingConfirmation != null -> AssistantState.AWAITING_CONFIRMATION
+                        v.listening -> AssistantState.LISTENING
+                        state.assistantState == AssistantState.THINKING -> AssistantState.THINKING
+                        v.speaking -> AssistantState.SPEAKING
+                        else -> AssistantState.IDLE
+                    }
+                    state.copy(
+                        assistantState = nextAssistantState,
+                        amplitude = v.amp,
+                        liveCaption = if (v.listening && v.partial.isNotBlank()) v.partial else state.liveCaption,
+                        availableTtsVoices = v.voices,
+                    )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            container.voiceController.ttsAvailable.collect {
+                refreshCapabilities()
+            }
+        }
+
+        viewModelScope.launch {
+            VisualContextRepository.projectionStatus.collect { status ->
+                _uiState.update { it.copy(projectionStatus = status) }
+            }
+        }
+
+        viewModelScope.launch {
+            VisualContextRepository.latestFrame.collect { frame ->
+                _uiState.update { it.copy(latestVisualFrame = frame) }
+            }
+        }
+
+        viewModelScope.launch {
+            NotificationRepository.notifications.collect { list ->
+                _uiState.update { it.copy(recentNotifications = list) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.latestWorldMonitor.collect { snap ->
+                _uiState.update { it.copy(worldMonitorSnapshot = snap) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.latestWeather.collect { report ->
+                _uiState.update { it.copy(latestWeather = report) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.diagnostics.events.collect { events ->
+                _uiState.update { it.copy(diagnosticEvents = events) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.settingsFlow.collect { s ->
+                _uiState.update {
+                    it.copy(
+                        settings = s,
+                        statusSubtext = buildProviderStatusTag(s),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadPersistedStore() {
+        viewModelScope.launch {
+            val msgs = container.eventStore.recentMessages(60)
+            val facts = container.eventStore.listFacts()
+            val notes = container.eventStore.listNotes()
+            val hooks = container.eventStore.listWebhooks()
+            _uiState.update {
+                it.copy(
+                    messages = msgs,
+                    memoryFacts = facts,
+                    notes = notes,
+                    webhooks = hooks,
+                )
+            }
+        }
+    }
+
+    fun selectTab(tab: FridayTab) {
+        _uiState.update { it.copy(selectedTab = tab) }
+    }
+
+    fun toggleTelemetryDrawer() {
+        _uiState.update { it.copy(telemetryDrawerOpen = !it.telemetryDrawerOpen) }
+    }
+
+    fun dismissBanner() {
+        _uiState.update { it.copy(bannerMessage = null) }
+    }
+
+    fun refreshCapabilities() {
+        val caps = container.probeCapabilities()
+        _uiState.update { it.copy(capabilities = caps) }
+    }
+
+    fun refreshSecretFlags() {
+        _uiState.update {
+            it.copy(
+                hasGeminiKey = container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY),
+                hasOpenAiKey = container.secretVault.hasSecret(SecretKeys.OPENAI_API_KEY),
+                hasTwitchCreds = container.secretVault.hasSecret(SecretKeys.TWITCH_CLIENT_ID) &&
+                    container.secretVault.hasSecret(SecretKeys.TWITCH_ACCESS_TOKEN),
+                hasValorantKey = container.secretVault.hasSecret(SecretKeys.VALORANT_API_KEY),
+                statusSubtext = buildProviderStatusTag(container.settingsFlow.value),
+            )
+        }
+    }
+
+    // --- Core Conversation Turn ---
+    fun submitUserPrompt(rawText: String) {
+        val text = rawText.trim()
+        if (text.isEmpty()) return
+
+        container.voiceController.stopSpeaking()
+
+        val attachedFrame = _uiState.value.latestVisualFrame
+        val userMsg = ChatMessage(
+            role = MessageRole.USER,
+            content = text,
+            attachmentSummary = attachedFrame?.let { "${it.label} (${it.width}x${it.height})" },
+        )
+
+        viewModelScope.launch {
+            container.eventStore.appendMessage(userMsg)
+            _uiState.update {
+                it.copy(
+                    messages = it.messages + userMsg,
+                    assistantState = AssistantState.THINKING,
+                    liveCaption = "Thinking...",
+                )
+            }
+
+            val caps = container.probeCapabilities()
+            val facts = container.eventStore.listFacts()
+            val settings = container.settingsFlow.value
+            val history = _uiState.value.messages.dropLast(1)
+
+            val turnResult = container.brain.handleUserTurn(
+                userPrompt = text,
+                history = history,
+                memoryFacts = facts,
+                settings = settings,
+                capabilities = caps,
+                visualFrame = attachedFrame,
+                onStatusUpdate = { status ->
+                    _uiState.update { it.copy(liveCaption = status) }
+                },
+            )
+
+            handleBrainResult(turnResult)
+        }
+    }
+
+    fun resolveConfirmation(approved: Boolean) {
+        val req = _uiState.value.pendingConfirmation ?: return
+        val session = pendingSession ?: return
+        pendingSession = null
+        _uiState.update {
+            it.copy(
+                pendingConfirmation = null,
+                assistantState = AssistantState.THINKING,
+                liveCaption = if (approved) "Running ${req.toolName}..." else "Cancelling...",
+            )
+        }
+
+        viewModelScope.launch {
+            val result = container.brain.resolveConfirmation(
+                session = session,
+                approved = approved,
+                confirmationId = req.id,
+                history = _uiState.value.messages,
+                memoryFacts = container.eventStore.listFacts(),
+                settings = container.settingsFlow.value,
+                capabilities = container.probeCapabilities(),
+                onStatusUpdate = { status -> _uiState.update { it.copy(liveCaption = status) } },
+            )
+            handleBrainResult(result)
+        }
+    }
+
+    private suspend fun handleBrainResult(turnResult: BrainTurnResult) {
+        when (turnResult) {
+            is BrainTurnResult.AwaitingConfirmation -> {
+                pendingSession = turnResult.pendingSession
+                _uiState.update {
+                    it.copy(
+                        assistantState = AssistantState.AWAITING_CONFIRMATION,
+                        pendingConfirmation = turnResult.confirmationRequest,
+                        liveCaption = turnResult.interimMessage,
+                    )
+                }
+                maybeSpeak(turnResult.interimMessage)
+            }
+
+            is BrainTurnResult.Completed -> {
+                container.eventStore.appendMessage(turnResult.assistantMessage)
+                val updatedFacts = container.eventStore.listFacts()
+                val updatedNotes = container.eventStore.listNotes()
+                _uiState.update {
+                    it.copy(
+                        assistantState = if (turnResult.assistantMessage.isError) AssistantState.ERROR else AssistantState.IDLE,
+                        messages = it.messages + turnResult.assistantMessage,
+                        memoryFacts = updatedFacts,
+                        notes = updatedNotes,
+                        liveCaption = turnResult.assistantMessage.content,
+                        selectedTab = if (turnResult.uiAction == FridayAppContainer.UI_ACTION_OPEN_WORLD_MONITOR) {
+                            FridayTab.WORLD_MONITOR
+                        } else {
+                            it.selectedTab
+                        },
+                    )
+                }
+                maybeSpeak(turnResult.assistantMessage.content)
+            }
+        }
+    }
+
+    private fun maybeSpeak(text: String) {
+        val s = container.settingsFlow.value
+        if (s.voiceEnabled && s.autoSpeakReplies && container.voiceController.ttsAvailable.value) {
+            container.voiceController.speak(text)
+        }
+    }
+
+    // --- Voice & Wake Word ---
+    fun onVisualizerTapped(hasAudioPermission: Boolean, requestAudioPermission: () -> Unit) {
+        if (container.voiceController.isSpeaking.value) {
+            container.voiceController.stopSpeaking()
+            return
+        }
+        if (container.voiceController.isListening.value) {
+            container.voiceController.stopListening()
+            return
+        }
+        if (!hasAudioPermission) {
+            requestAudioPermission()
+            return
+        }
+        startVoiceCapture()
+    }
+
+    fun startVoiceCapture() {
+        container.voiceController.startListening(
+            onFinalTranscript = { transcript ->
+                submitUserPrompt(transcript)
+            },
+            onError = { errMsg ->
+                _uiState.update {
+                    it.copy(
+                        assistantState = AssistantState.IDLE,
+                        bannerMessage = errMsg,
+                    )
+                }
+            },
+        )
+    }
+
+    fun enrollWakeWordSample() {
+        val phrase = container.settingsFlow.value.wakeWordPhrase.ifBlank { "hey friday" }
+        _uiState.update { it.copy(isEnrollingWakeWord = true, wakeWordStatus = "Recording 1.6s sample — say \"$phrase\" now...") }
+        container.wakeWordEngine.recordEnrollmentSample(phrase) { res ->
+            res.fold(
+                onSuccess = {
+                    val all = container.wakeWordProfileStore.loadTemplates()
+                    _uiState.update {
+                        it.copy(
+                            isEnrollingWakeWord = false,
+                            wakeWordTemplates = all,
+                            wakeWordStatus = "Enrolled sample #${all.size} for \"$phrase\" (stored locally only).",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isEnrollingWakeWord = false,
+                            wakeWordStatus = err.message ?: "Wake-word recording failed.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearWakeWordSamples() {
+        container.wakeWordEngine.stopListeningLoop()
+        container.wakeWordProfileStore.clearTemplates()
+        updateSettings { it.copy(wakeWordEnabled = false) }
+        _uiState.update { it.copy(wakeWordTemplates = emptyList(), wakeWordStatus = "Wake-word templates cleared.") }
+    }
+
+    fun setWakeWordActive(enabled: Boolean) {
+        updateSettings { it.copy(wakeWordEnabled = enabled) }
+        if (enabled) {
+            container.wakeWordEngine.startListeningLoop(
+                onWakeWordDetected = { score ->
+                    container.diagnostics.info("WakeWord", "Wake-word matched (score=${String.format("%.2f", score)})")
+                    container.wakeWordEngine.stopListeningLoop()
+                    startVoiceCapture()
+                },
+                onError = { err ->
+                    updateSettings { it.copy(wakeWordEnabled = false) }
+                    _uiState.update { it.copy(wakeWordStatus = err, bannerMessage = err) }
+                },
+            )
+            _uiState.update { it.copy(wakeWordStatus = "Foreground wake-word detector active (uses extra battery while open).") }
+        } else {
+            container.wakeWordEngine.stopListeningLoop()
+            _uiState.update { it.copy(wakeWordStatus = "Wake-word detector paused.") }
+        }
+    }
+
+    // --- Vision (Screen Share & Camera) ---
+    fun onMediaProjectionConsentResult(resultCode: Int, data: Intent?) {
+        val ctx = getApplication<Application>()
+        if (data == null) {
+            VisualContextRepository.stateMachine.onConsentDenied()
+            _uiState.update { it.copy(bannerMessage = "Screen sharing was cancelled.") }
+            return
+        }
+        val startIntent = FridayProjectionService.buildStartIntent(ctx, resultCode, data)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ContextCompat.startForegroundService(ctx, startIntent)
+        } else {
+            ctx.startService(startIntent)
+        }
+    }
+
+    fun stopScreenSharing() {
+        val ctx = getApplication<Application>()
+        ctx.startService(FridayProjectionService.buildStopIntent(ctx))
+    }
+
+    fun attachCameraBitmap(bitmap: Bitmap) {
+        VisualContextRepository.updateFromBitmap(bitmap, VisualSource.CAMERA, label = "Camera Snapshot")
+        _uiState.update { it.copy(bannerMessage = "Camera snapshot attached (in RAM only). Ask FRIDAY what you want analyzed.") }
+    }
+
+    fun clearVisualFrame() {
+        VisualContextRepository.clearFrame()
+    }
+
+    // --- World Monitor & Weather ---
+    fun refreshWorldMonitor() {
+        val s = container.settingsFlow.value
+        if (!s.optInWorldMonitor && !s.optInWeather) {
+            _uiState.update {
+                it.copy(bannerMessage = "Enable Weather or World Monitor opt-in switches first to fetch live network feeds.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingMonitor = true) }
+            if (s.optInWorldMonitor) {
+                container.refreshWorldMonitorDirect()
+            }
+            if (s.optInWeather) {
+                container.refreshWeatherDirect(s.defaultCity)
+            }
+            _uiState.update { it.copy(isRefreshingMonitor = false) }
+        }
+    }
+
+    // --- Memory & Notes & Webhooks ---
+    fun addManualMemoryFact(key: String, value: String, category: String) {
+        if (key.isBlank() || value.isBlank()) return
+        viewModelScope.launch {
+            container.eventStore.upsertFact(MemoryFact(key = key.trim(), value = value.trim(), category = category.ifBlank { "general" }))
+            _uiState.update { it.copy(memoryFacts = container.eventStore.listFacts()) }
+        }
+    }
+
+    fun deleteMemoryFact(id: String) {
+        viewModelScope.launch {
+            container.eventStore.deleteFact(id)
+            _uiState.update { it.copy(memoryFacts = container.eventStore.listFacts()) }
+        }
+    }
+
+    fun addNote(title: String, body: String) {
+        if (title.isBlank()) return
+        viewModelScope.launch {
+            container.eventStore.upsertNote(NoteItem(title = title.trim(), body = body.trim()))
+            _uiState.update { it.copy(notes = container.eventStore.listNotes()) }
+        }
+    }
+
+    fun toggleNoteDone(id: String) {
+        viewModelScope.launch {
+            container.eventStore.toggleNoteDone(id)
+            _uiState.update { it.copy(notes = container.eventStore.listNotes()) }
+        }
+    }
+
+    fun deleteNote(id: String) {
+        viewModelScope.launch {
+            container.eventStore.deleteNote(id)
+            _uiState.update { it.copy(notes = container.eventStore.listNotes()) }
+        }
+    }
+
+    fun wipeAllMemoryNow() {
+        viewModelScope.launch {
+            container.eventStore.wipeAllData()
+            _uiState.update {
+                it.copy(
+                    messages = emptyList(),
+                    memoryFacts = emptyList(),
+                    notes = emptyList(),
+                    webhooks = emptyList(),
+                    bannerMessage = "All local conversations, memory facts, notes, and webhooks were permanently erased.",
+                )
+            }
+        }
+    }
+
+    suspend fun exportMemoryJson(): String = container.eventStore.exportNonSecretJson()
+
+    fun saveWebhook(webhook: CustomWebhookTool) {
+        viewModelScope.launch {
+            container.eventStore.upsertWebhook(webhook)
+            _uiState.update { it.copy(webhooks = container.eventStore.listWebhooks()) }
+        }
+    }
+
+    fun deleteWebhook(id: String) {
+        viewModelScope.launch {
+            container.eventStore.deleteWebhook(id)
+            _uiState.update { it.copy(webhooks = container.eventStore.listWebhooks()) }
+        }
+    }
+
+    // --- Settings, Encrypted Keys & Diagnostics ---
+    fun updateSettings(transform: (AssistantSettings) -> AssistantSettings) {
+        val updated = transform(container.settingsFlow.value)
+        container.updateSettings(updated)
+    }
+
+    fun saveSecret(secretKey: String, value: String) {
+        container.secretVault.putSecret(secretKey, value)
+        refreshSecretFlags()
+    }
+
+    fun clearSecret(secretKey: String) {
+        container.secretVault.removeSecret(secretKey)
+        refreshSecretFlags()
+    }
+
+    fun testActiveAiProvider() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(connectionTestStatus = "Testing connection...") }
+            val engine = container.brain.activeEngine(container.settingsFlow.value)
+            val result = engine.testConnection()
+            _uiState.update {
+                it.copy(
+                    connectionTestStatus = result.fold(
+                        onSuccess = { ok -> "OK: $ok" },
+                        onFailure = { err -> "Failed: ${err.message}" },
+                    ),
+                )
+            }
+        }
+    }
+
+    fun fetchAvailableModels() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(connectionTestStatus = "Fetching available models...") }
+            val engine = container.brain.activeEngine(container.settingsFlow.value)
+            val result = engine.listAvailableModels()
+            _uiState.update {
+                result.fold(
+                    onSuccess = { models ->
+                        it.copy(
+                            discoveredModels = models.take(25),
+                            connectionTestStatus = "Discovered ${models.size} live models.",
+                        )
+                    },
+                    onFailure = { err ->
+                        it.copy(connectionTestStatus = "Model discovery failed: ${err.message}")
+                    },
+                )
+            }
+        }
+    }
+
+    fun testVoiceSample() {
+        val nick = container.settingsFlow.value.userNickname.ifBlank { "boss" }
+        container.voiceController.speak("Greetings, $nick. FRIDAY voice synthesis is online and ready.")
+    }
+
+    fun exportDiagnosticText(): String = container.diagnostics.exportReport(_uiState.value.capabilities)
+
+    fun clearDiagnostics() {
+        container.diagnostics.clear()
+    }
+
+    private fun buildProviderStatusTag(s: AssistantSettings): String = when (s.providerType) {
+        AiProviderType.GEMINI -> if (container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY)) {
+            "GEMINI • ${s.geminiModel}"
+        } else {
+            "GEMINI (KEY NOT SET — LOCAL TOOLS ACTIVE)"
+        }
+        AiProviderType.OPENAI_COMPATIBLE -> "OPENAI-COMPAT • ${s.openAiModel}"
+        AiProviderType.OFFLINE_ONLY -> "OFFLINE LOCAL MODE"
+    }
+
+    override fun onCleared() {
+        container.release()
+        super.onCleared()
+    }
+
+    private data class VoiceSnapshot(
+        val listening: Boolean,
+        val speaking: Boolean,
+        val amp: Float,
+        val partial: String,
+        val voices: List<TtsVoiceOption>,
+    )
+}

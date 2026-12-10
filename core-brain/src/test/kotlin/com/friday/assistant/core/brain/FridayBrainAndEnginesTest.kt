@@ -1,0 +1,191 @@
+package com.friday.assistant.core.brain
+
+import com.friday.assistant.core.common.AiProviderType
+import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.DeviceCapabilities
+import com.friday.assistant.core.tools.ToolExecutionResult
+import com.friday.assistant.core.tools.ToolNames
+import com.friday.assistant.core.tools.ToolParameter
+import com.friday.assistant.core.tools.ToolRegistry
+import com.friday.assistant.core.tools.ToolRiskLevel
+import com.friday.assistant.core.tools.ToolSpec
+import kotlinx.coroutines.test.runTest
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FridayBrainAndEnginesTest {
+
+    @Test
+    fun `unconfigured gemini engine reports honest guidance without fabricating answers`() = runTest {
+        val registry = ToolRegistry()
+        val gemini = GeminiReasoningEngine(apiKeyProvider = { null }, modelProvider = { "gemini-4-hydrogen" })
+        val openAi = OpenAiCompatibleReasoningEngine(apiKeyProvider = { null }, baseUrlProvider = { "" }, modelProvider = { "" })
+        val brain = FridayBrain(registry, geminiEngine = gemini, openAiEngine = openAi)
+
+        val result = brain.handleUserTurn(
+            userPrompt = "Summarize the history of Roman architecture",
+            history = emptyList(),
+            memoryFacts = emptyList(),
+            settings = AssistantSettings(providerType = AiProviderType.GEMINI),
+            capabilities = DeviceCapabilities.genericFallback(),
+        )
+
+        assertTrue(result is BrainTurnResult.Completed)
+        val msg = (result as BrainTurnResult.Completed).assistantMessage
+        assertTrue(msg.content.contains("Gemini API key is not configured", ignoreCase = true))
+        assertEquals("unconfigured", msg.modelUsed)
+    }
+
+    @Test
+    fun `gemini engine executes multi-step tool call loop via MockWebServer`() = runTest {
+        val server = MockWebServer()
+        // Round 1: model requests calculate tool
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "candidates": [{
+                    "content": {
+                      "role": "model",
+                      "parts": [{
+                        "functionCall": {
+                          "name": "device_status",
+                          "args": {}
+                        }
+                      }]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        // Round 2: model produces final grounded answer
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "candidates": [{
+                    "content": {
+                      "role": "model",
+                      "parts": [{
+                        "text": "Battery is at 88% and you're on Wi-Fi, boss."
+                      }]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+
+        try {
+            val registry = ToolRegistry()
+            registry.register(
+                ToolSpec(
+                    name = ToolNames.DEVICE_STATUS,
+                    displayName = "Device Status",
+                    description = "Returns device status",
+                    category = "Device",
+                    riskLevel = ToolRiskLevel.READ_ONLY,
+                ),
+            ) { ToolExecutionResult.Success("Battery: 88%, Network: Wi-Fi") }
+
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-secret-key" },
+                modelProvider = { "gemini-4-hydrogen" },
+                baseUrl = server.url("/").toString(),
+            )
+            val brain = FridayBrain(
+                toolRegistry = registry,
+                geminiEngine = gemini,
+                openAiEngine = OfflineLocalReasoningEngine(),
+            )
+
+            val result = brain.handleUserTurn(
+                userPrompt = "How is my phone doing right now?",
+                history = emptyList(),
+                memoryFacts = emptyList(),
+                settings = AssistantSettings(providerType = AiProviderType.GEMINI),
+                capabilities = DeviceCapabilities.genericFallback(),
+            )
+
+            assertTrue(result is BrainTurnResult.Completed)
+            val completed = result as BrainTurnResult.Completed
+            assertTrue(completed.assistantMessage.content.contains("88%"))
+            assertEquals(1, completed.assistantMessage.toolTrace.size)
+            assertEquals("OK", completed.assistantMessage.toolTrace.single().status)
+
+            val firstReq = server.takeRequest()
+            assertEquals("test-secret-key", firstReq.getHeader("x-goog-api-key"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `consequential tool call pauses for user confirmation and respects denial`() = runTest {
+        var smsCalled = false
+        val registry = ToolRegistry()
+        registry.register(
+            ToolSpec(
+                name = ToolNames.DRAFT_SMS,
+                displayName = "Draft SMS",
+                description = "Drafts SMS",
+                category = "Communication",
+                riskLevel = ToolRiskLevel.CONSEQUENTIAL_CONFIRM,
+                parameters = listOf(
+                    ToolParameter("recipient", "string", "Phone", required = true),
+                    ToolParameter("message", "string", "Text", required = true),
+                ),
+            ),
+        ) {
+            smsCalled = true
+            ToolExecutionResult.Success("Opened SMS draft")
+        }
+
+        val fakeEngine = object : ReasoningEngine {
+            override val providerName = "FakeLLM"
+            override suspend fun generate(request: ReasoningRequest): EngineResponse {
+                return if (request.priorToolRounds.isEmpty()) {
+                    EngineResponse.ToolCalls(
+                        calls = listOf(
+                            ToolCallRequest("c1", ToolNames.DRAFT_SMS, mapOf("recipient" to "5551234", "message" to "On my way")),
+                        ),
+                        modelUsed = "fake",
+                    )
+                } else {
+                    EngineResponse.FinalText("Done.", "fake")
+                }
+            }
+
+            override suspend fun testConnection() = Result.success("ok")
+            override suspend fun listAvailableModels() = Result.success(emptyList<String>())
+        }
+
+        val brain = FridayBrain(registry, geminiEngine = fakeEngine, openAiEngine = fakeEngine)
+        val settings = AssistantSettings(providerType = AiProviderType.GEMINI)
+        val caps = DeviceCapabilities.genericFallback()
+
+        val paused = brain.handleUserTurn("Text 5551234 that I'm on my way", emptyList(), emptyList(), settings, caps)
+        assertTrue(paused is BrainTurnResult.AwaitingConfirmation)
+        assertFalse(smsCalled)
+
+        val awaiting = paused as BrainTurnResult.AwaitingConfirmation
+        val denied = brain.resolveConfirmation(
+            session = awaiting.pendingSession,
+            approved = false,
+            confirmationId = awaiting.confirmationRequest.id,
+            history = emptyList(),
+            memoryFacts = emptyList(),
+            settings = settings,
+            capabilities = caps,
+        )
+        assertTrue(denied is BrainTurnResult.Completed)
+        assertFalse(smsCalled)
+        assertTrue((denied as BrainTurnResult.Completed).assistantMessage.content.contains("cancelled", ignoreCase = true))
+    }
+}

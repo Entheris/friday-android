@@ -1,0 +1,53 @@
+# Changelog
+
+All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
+
+## [1.0.0-alpha.1] — Initial Clean-Room Rebuild
+
+### Implemented (Code + Automated Unit Tests)
+- **Modular 9-module Android Studio project** (`minSdk = 26`, `compileSdk = 36`, `targetSdk = 36`, AGP `8.10.1`, Gradle `8.13`, Kotlin `2.1.20`, Jetpack Compose).
+- **AI Reasoning (`:core-brain`)**:
+  - `FridayBrain` multi-step tool orchestrator with time-of-day awareness, local memory context, visual attachment routing, and honest unconfigured/error handling (no canned chatbot replies).
+  - `GeminiReasoningEngine` (primary recommended: direct HTTPS REST client with multimodal JPEG vision, native function calling, model discovery, and connection test — zero Play Services required).
+  - `OpenAiCompatibleReasoningEngine` (supports OpenAI, OpenRouter, Groq, LM Studio, and local LAN Ollama).
+  - `OfflineLocalReasoningEngine` (honest offline mode).
+- **Encrypted Local Memory (`:core-memory`)**:
+  - `AndroidKeyStoreCryptoBox` & `SoftwareAesGcmCryptoBox` (AES-256-GCM with randomized IVs).
+  - `EncryptedPrefsSecretVault` for API keys/tokens.
+  - `SqliteEventStore` storing encrypted conversations, memory facts, notes/tasks, and custom webhooks with inspect/search/export/delete-one/wipe-all.
+- **Tools & Safety (`:core-tools`, `:app`)**:
+  - `SecurityPolicy` enforcing hardware capability checks, opt-in gates, and explicit confirmation sheets for consequential tools.
+  - `LocalIntentParser` deterministic offline fast-path + `SafeMathEvaluator`.
+  - Android device actions: timers, alarms, flashlight, app launcher, clock/battery/network status, calendar draft, confirmation-gated SMS/call/email drafts.
+- **Voice & Wake Word (`:core-voice`)**:
+  - Capability-checked Android `SpeechRecognizer` + female-preferred `TextToSpeech` voice selector + barge-in + real-time amplitude visualizer feed.
+  - On-device acoustic `WakeWordEngine` enrollment and template matching (zero cloud audio).
+- **Screen Vision & Camera (`:feature-vision`)**:
+  - Lifecycle-hardened `FridayProjectionService` (calls `startForeground` with `FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION` before `getMediaProjection`, enforces single-use consent tokens via `ProjectionStateMachine`, registers `MediaProjection.Callback` before `createVirtualDisplay`, handles row-stride padding, cleans up resources on stop/error).
+  - RAM-only `VisualContextRepository` + camera preview snapshot input.
+- **Opt-In Notifications (`:feature-notifications`)**:
+  - `FridayNotificationListener` + `NotificationRepository` with default authenticator blocklist and automatic OTP/2FA code redaction.
+- **Opt-In Integrations (`:feature-integrations`)**:
+  - Open-Meteo Weather (no key), World Monitor RSS briefing feeds (no key), Wikipedia/HTTPS Web lookup, Twitch Helix (BYOK), Valorant Esports (user-configured endpoint), and Custom Webhook ("Do Anything") bridge.
+- **Obsidian/Cyan HUD UI & System Entry Points (`:app`)**:
+  - Glowing 5-bar cyan audio visualizer, collapsible live telemetry drawer, World Monitor screen, Memory Vault, Tools Hub, Settings & Diagnostics log exporter, Quick Settings Tile, lightweight Home Widget, and `ACTION_ASSIST` hook.
+
+### Verified on Real Hardware
+- **Device:** Samsung Galaxy S24 (`SM-S921B`, `arm64-v8a`, `1080x2340`, **Android 17 / API 37**)
+- **Exercised & Verified Working (`0` crashes in `adb logcat`):**
+  - Streamed APK install (`com.friday.assistant.debug`, `1.0.0-alpha.1-debug`, `minSdk=26`, `targetSdk=36`) and cold launch (`935ms`).
+  - Edge-to-edge HUD rendering, 5-bar glowing cyan visualizer animation (`IDLE` and active `SPEAKING` reticle), and IME keyboard inset behavior (caught and fixed an Android 17 edge-to-edge IME overlap bug via `consumeWindowInsets + imePadding`, then re-verified on device).
+  - Offline local tool execution (`calculate`) with expandable tool trace badge.
+  - Encrypted local persistence (`AndroidKeyStoreCryptoBox` AES-256-GCM + `SqliteEventStore`) surviving app reinstall and cold restart (`MemoryVaultScreen`).
+  - Android `TextToSpeech` initialization (`52` system voices detected) and live spoken playback.
+  - Runtime `DeviceCapabilitiesProbe` accuracy (`Microphone`, `SpeechRecognizer`, `TTS`, `Camera`, `Flashlight`, `Telephony`, `Android 14+ Single-Use Projection Guard`, and Samsung OEM background advisory).
+  - All 5 navigation surfaces (`HUD`, `World Monitor`, `Memory`, `Tools`, `Settings & Diagnostics`).
+
+### Pending Interactive Device Verification (Requires User Consent / Credentials)
+- Live `MediaProjection` screen-capture session on Android 17 (requires interactive system consent dialog tap; test protocol in `docs/DEVICE_TESTING.md`).
+- Live microphone `SpeechRecognizer` dictation & on-device wake-word enrollment accuracy.
+- Camera vision snapshot + Gemini/OpenAI multimodal analysis (requires user API key in Settings).
+- Opt-in `FridayNotificationListener` live OTP redaction (requires enabling Android Notification Access).
+- Opt-in World Monitor RSS + Open-Meteo Weather live fetch, Twitch Helix, Valorant Esports, and Custom Webhooks.
+- Quick Settings Tile (`FridayQuickSettingsTile`) and Home Screen Widget (`FridayWidgetProvider`).
+- Older Android hardware check (e.g., Android 8–12 phone or de-Googled ROM without Google Speech Services).

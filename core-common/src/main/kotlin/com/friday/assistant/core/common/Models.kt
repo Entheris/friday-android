@@ -1,0 +1,171 @@
+package com.friday.assistant.core.common
+
+import kotlinx.serialization.Serializable
+import java.util.UUID
+
+enum class AssistantState {
+    IDLE,
+    LISTENING,
+    THINKING,
+    SPEAKING,
+    AWAITING_CONFIRMATION,
+    ERROR,
+}
+
+@Serializable
+enum class MessageRole {
+    USER,
+    ASSISTANT,
+    TOOL,
+    SYSTEM,
+}
+
+@Serializable
+enum class AiProviderType {
+    GEMINI,
+    OPENAI_COMPATIBLE,
+    OFFLINE_ONLY,
+}
+
+@Serializable
+enum class VisualSource {
+    SCREEN_SHARE,
+    CAMERA,
+    GALLERY,
+}
+
+@Serializable
+data class ToolTraceEntry(
+    val toolName: String,
+    val argumentsSummary: String,
+    val status: String,
+    val durationMs: Long = 0L,
+    val outputPreview: String = "",
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class ChatMessage(
+    val id: String = UUID.randomUUID().toString(),
+    val role: MessageRole,
+    val content: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val toolTrace: List<ToolTraceEntry> = emptyList(),
+    val attachmentSummary: String? = null,
+    val modelUsed: String? = null,
+    val isError: Boolean = false,
+)
+
+@Serializable
+data class MemoryFact(
+    val id: String = UUID.randomUUID().toString(),
+    val key: String,
+    val value: String,
+    val category: String = "general",
+    val source: String = "user",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class NoteItem(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String,
+    val body: String = "",
+    val reminderTimeMs: Long? = null,
+    val isDone: Boolean = false,
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class CustomWebhookTool(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val description: String,
+    val url: String,
+    val method: String = "POST",
+    val headersJson: String = "{}",
+    val bodyTemplate: String = """{"input":"{{input}}"}""",
+    val requiresConfirmation: Boolean = true,
+    val enabled: Boolean = true,
+)
+
+data class VisualFrame(
+    val jpegBytes: ByteArray,
+    val width: Int,
+    val height: Int,
+    val source: VisualSource,
+    val capturedAtMs: Long = System.currentTimeMillis(),
+    val label: String = source.name,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is VisualFrame) return false
+        return width == other.width &&
+            height == other.height &&
+            source == other.source &&
+            capturedAtMs == other.capturedAtMs &&
+            label == other.label &&
+            jpegBytes.contentEquals(other.jpegBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = jpegBytes.contentHashCode()
+        result = 31 * result + width
+        result = 31 * result + height
+        result = 31 * result + source.hashCode()
+        result = 31 * result + capturedAtMs.hashCode()
+        return result
+    }
+}
+
+@Serializable
+data class AssistantSettings(
+    val userNickname: String = "boss",
+    val providerType: AiProviderType = AiProviderType.GEMINI,
+    val geminiModel: String = "gemini-4-hydrogen",
+    val openAiBaseUrl: String = "https://api.openai.com/v1",
+    val openAiModel: String = "gpt-4o-mini",
+    val voiceEnabled: Boolean = true,
+    val autoSpeakReplies: Boolean = true,
+    val ttsSpeechRate: Float = 1.04f,
+    val ttsPitch: Float = 1.02f,
+    val ttsVoiceName: String = "",
+    val wakeWordEnabled: Boolean = false,
+    val wakeWordPhrase: String = "hey friday",
+    val optInWeather: Boolean = false,
+    val optInWorldMonitor: Boolean = false,
+    val optInWebSearch: Boolean = false,
+    val optInTwitch: Boolean = false,
+    val optInValorant: Boolean = false,
+    val optInNotifications: Boolean = false,
+    val optInWebhooks: Boolean = false,
+    val optInLocationForWeather: Boolean = false,
+    val defaultCity: String = "Manila",
+    val customRssFeeds: List<String> = listOf(
+        "https://feeds.bbci.co.uk/news/world/rss.xml",
+        "https://www.nasa.gov/rss/dyn/breaking_news.rss",
+        "https://feeds.arstechnica.com/arstechnica/technology-lab",
+    ),
+    val valorantEndpointUrl: String = "",
+) {
+    fun optInMap(): Map<String, Boolean> = mapOf(
+        OptInKeys.WEATHER to optInWeather,
+        OptInKeys.WORLD_MONITOR to optInWorldMonitor,
+        OptInKeys.WEB_SEARCH to optInWebSearch,
+        OptInKeys.TWITCH to optInTwitch,
+        OptInKeys.VALORANT to optInValorant,
+        OptInKeys.NOTIFICATIONS to optInNotifications,
+        OptInKeys.WEBHOOKS to optInWebhooks,
+    )
+}
+
+object OptInKeys {
+    const val WEATHER = "weather"
+    const val WORLD_MONITOR = "world_monitor"
+    const val WEB_SEARCH = "web_search"
+    const val TWITCH = "twitch"
+    const val VALORANT = "valorant"
+    const val NOTIFICATIONS = "notifications"
+    const val WEBHOOKS = "webhooks"
+}
