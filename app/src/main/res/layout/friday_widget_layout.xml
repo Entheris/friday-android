@@ -9,11 +9,11 @@
     android:padding="12dp">
 
     <ImageView
-        android:layout_width="28dp"
-        android:layout_height="28dp"
+        android:layout_width="26dp"
+        android:layout_height="26dp"
         android:contentDescription="@string/app_name"
         android:src="@drawable/ic_friday_tile"
-        android:tint="#22D3EE" />
+        android:tint="#F5A524" />
 
     <LinearLayout
         android:layout_width="0dp"
@@ -26,7 +26,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/app_name"
-            android:textColor="#E2F8FF"
+            android:textColor="#F4F4F6"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -34,7 +34,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="@string/widget_subtitle"
-            android:textColor="#94A3B8"
+            android:textColor="#9C9CA8"
             android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

@@ -2,6 +2,18 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.2.0-alpha.1] — Minimalist Stark-Inspired UI & Carbon/Warm-Amber Colorway
+
+### Redesigned UI
+- **New Colorway:** Replaced generic cyan/navy debug styling with a modernized minimalist OLED palette: **Deep Carbon Graphite (`#070709` / `#141419`) + Luminous Warm Stark Amber & Champagne Gold (`#F5A524` / `#FDE68A`)**.
+- **Decluttered Flagship Home Screen:**
+  - Removed the 5-tab bottom navigation bar, debug provider banners (`GEMINI (KEY NOT SET...)`), instruction nag text, and boxed suggestion panels.
+  - Ultra-clean top bar with tracked `FRIDAY` wordmark, optional quiet Voice Lock icon, and two circular ghost icons (**Briefing** and **Settings**).
+  - Redesigned `FridayVisualizer` with sculpted champagne-gold filaments, whisper-thin orbital ring, and animated thinking arc.
+  - Single floating dark-glass bottom pill composer with `+` vision menu (**Screen Vision**, **Camera**, **Briefing**) and dynamic Mic/Send button that glides cleanly above the keyboard.
+  - Clean borderless editorial assistant replies (with optional subtle `N actions ▾` trace disclosure instead of verbose debug chips).
+- **Unified Secondary Surfaces:** Clean full-screen **Briefing** view (hero Bacolod City weather + tap-to-change any city + editorial Philippines & Asia headlines) and unified **Settings** Control Center (`Voice & AI`, `Memory`, `Tools`).
+
 ## [1.1.1-alpha.1] — Bacolod City Weather & Philippines-Focused News
 
 ### Implemented & Verified

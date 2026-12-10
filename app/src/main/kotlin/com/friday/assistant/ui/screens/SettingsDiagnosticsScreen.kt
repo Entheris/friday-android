@@ -74,15 +74,10 @@ fun SettingsDiagnosticsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(FridayColors.VoidBlack)
-            .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
-            Text("SETTINGS & DIAGNOSTICS", style = MaterialTheme.typography.headlineSmall, color = FridayColors.TextPrimary)
-            Text("OWNER VOICE LOCK • ENCRYPTED BYOK • COMPATIBILITY", style = MaterialTheme.typography.labelSmall, color = FridayColors.CyanGlow)
-        }
-
         // 0. Owner Voice Lock (Your Voice Only)
         item {
             val sampleCount = uiState.ownerVoiceSamples.size

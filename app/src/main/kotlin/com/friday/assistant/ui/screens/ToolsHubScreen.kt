@@ -57,15 +57,10 @@ fun ToolsHubScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(FridayColors.VoidBlack)
-            .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
-            Text("TOOLS & AUTOMATIONS", style = MaterialTheme.typography.headlineSmall, color = FridayColors.TextPrimary)
-            Text("SECURITY POLICY GATES & EXTENSIBLE WEBHOOK BRIDGE", style = MaterialTheme.typography.labelSmall, color = FridayColors.CyanGlow)
-        }
-
         // Opt-In Integration Toggles
         item {
             Card(

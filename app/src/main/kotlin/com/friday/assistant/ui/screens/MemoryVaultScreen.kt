@@ -67,15 +67,10 @@ fun MemoryVaultScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(FridayColors.VoidBlack)
-            .padding(horizontal = 14.dp),
-        contentPadding = PaddingValues(vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        item {
-            Text("MEMORY & PRIVACY VAULT", style = MaterialTheme.typography.headlineSmall, color = FridayColors.TextPrimary)
-            Text("ENCRYPTED LOCAL SQLITE + ANDROID KEYSTORE AES-256-GCM", style = MaterialTheme.typography.labelSmall, color = FridayColors.CyanGlow)
-        }
-
         // Privacy Transparency Card
         item {
             Card(
