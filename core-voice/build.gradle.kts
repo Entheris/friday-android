@@ -25,6 +25,7 @@ android {
 
 dependencies {
     api(project(":core-common"))
+    api(project(":core-memory"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 

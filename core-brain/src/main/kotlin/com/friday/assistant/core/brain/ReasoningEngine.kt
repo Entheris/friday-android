@@ -1,5 +1,6 @@
 package com.friday.assistant.core.brain
 
+import com.friday.assistant.core.common.AudioClip
 import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.VisualFrame
 import com.friday.assistant.core.tools.PolicyContext
@@ -23,6 +24,7 @@ data class ReasoningRequest(
     val history: List<ChatMessage>,
     val userPrompt: String,
     val visualFrame: VisualFrame? = null,
+    val audioClip: AudioClip? = null,
     val priorToolRounds: List<Pair<List<ToolCallRequest>, List<ToolCallOutcome>>> = emptyList(),
     val toolRegistry: ToolRegistry,
     val policyContext: PolicyContext,

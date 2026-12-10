@@ -25,7 +25,9 @@ import com.friday.assistant.core.tools.ToolParameter
 import com.friday.assistant.core.tools.ToolRegistry
 import com.friday.assistant.core.tools.ToolRiskLevel
 import com.friday.assistant.core.tools.ToolSpec
+import com.friday.assistant.core.voice.OwnerVoiceprintStore
 import com.friday.assistant.core.voice.VoiceController
+import com.friday.assistant.core.voice.VoiceUtteranceRecorder
 import com.friday.assistant.core.voice.WakeWordEngine
 import com.friday.assistant.core.voice.WakeWordProfileStore
 import com.friday.assistant.data.SettingsStore
@@ -58,6 +60,8 @@ class FridayAppContainer(context: Context) {
     val eventStore: EventStore = SqliteEventStore(appContext, cryptoBox)
     val deviceActions = AndroidDeviceActions(appContext)
     val voiceController = VoiceController(appContext, diagnostics)
+    val ownerVoiceprintStore = OwnerVoiceprintStore(appContext, cryptoBox)
+    val voiceUtteranceRecorder = VoiceUtteranceRecorder()
     val wakeWordProfileStore = WakeWordProfileStore(appContext)
     val wakeWordEngine = WakeWordEngine(wakeWordProfileStore)
 
@@ -583,6 +587,7 @@ class FridayAppContainer(context: Context) {
 
     fun release() {
         wakeWordEngine.stopListeningLoop()
+        voiceUtteranceRecorder.cancel()
         voiceController.release()
     }
 

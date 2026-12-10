@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.Public
@@ -139,6 +140,23 @@ fun HudScreen(
                         ),
                         color = FridayColors.TextPrimary,
                     )
+                    if (uiState.settings.ownerVoiceLockEnabled) {
+                        Spacer(Modifier.width(8.dp))
+                        Surface(
+                            color = FridayColors.Emerald.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, FridayColors.Emerald.copy(alpha = 0.55f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Icon(Icons.Default.Lock, contentDescription = null, tint = FridayColors.Emerald, modifier = Modifier.size(10.dp))
+                                Text("VOICE LOCK", style = MaterialTheme.typography.labelSmall, color = FridayColors.Emerald)
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = uiState.statusSubtext,

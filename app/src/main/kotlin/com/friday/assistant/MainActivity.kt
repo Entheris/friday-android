@@ -213,6 +213,13 @@ class MainActivity : ComponentActivity() {
                                         viewModel.setWakeWordActive(false)
                                     }
                                 },
+                                onEnrollOwnerVoice = {
+                                    ensureAudioPermissionThen { viewModel.enrollOwnerVoiceSample() }
+                                },
+                                onTestOwnerVoice = {
+                                    ensureAudioPermissionThen { viewModel.testOwnerVoiceLive() }
+                                },
+                                onClearOwnerVoice = viewModel::clearOwnerVoiceprint,
                                 onOpenNotificationAccessSettings = {
                                     runCatching {
                                         startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))

@@ -2,6 +2,23 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.1.0-alpha.1] — Owner Voice Lock ("Your Voice Only")
+
+### Implemented & Unit-Tested
+- **On-Device Acoustic Speaker Verification (`:core-voice`):**
+  - `SpeakerVoiceprintExtractor`: pure-Kotlin 512-pt FFT + 26-band Mel filterbank + 12-coeff MFCC mean/std + autocorrelation pitch (`F0`) + spectral centroid (`28`-dim L2-normalized embedding), running 100% on-device with zero cloud enrollment upload.
+  - `OwnerVoiceprintStore`: encrypts enrolled owner voiceprint embeddings locally using **Android Keystore AES-256-GCM** (`CryptoBox`).
+  - `VoiceUtteranceRecorder`: direct `AudioRecord` PCM capture with live HUD amplitude stream, VAD auto-end-of-speech, and RAM-only RIFF `audio/wav` encoding.
+- **End-to-End Voice Lock Gating (`:core-brain`, `:core-voice`, `:app`):**
+  - **With Gemini API configured:** Tapping the orb records the full spoken command once, verifies the exact spoken audio locally against your enrolled voiceprint, rejects non-owner voices locally (zero audio uploaded, zero tools run), and sends verified owner speech directly to Gemini as inline `audio/wav`.
+  - **Without Gemini (Offline / OpenAI-compatible):** Runs a local 2.2s owner voice verification gate before unlocking `SpeechRecognizer`.
+  - **Wake Word + Voice Lock:** `WakeWordEngine` checks both the wake-word contour and the owner voiceprint when Owner Voice Lock is enabled.
+  - **UI & Live Testing Tools:** Emerald `VOICE LOCK` badge on the HUD + dedicated **Owner Voice Lock** card in Settings with 3-prompt guided enrollment, **Relaxed / Balanced / Strict** strictness selector, live **Test Voice** similarity score + pitch Hz readout, one-tap **Wipe Voiceprint**, and honest acoustic security disclosure.
+
+### Honest Limitations (Pending Live Multi-Speaker Hardware Testing)
+- Acoustic MFCC + pitch verification strongly filters out other speakers in the room, but is **not** a cryptographic anti-replay biometric (a clear recording of your voice, very similar voices, or loud background noise/hoarseness can cause false accepts or false rejects).
+- Typed text input remains available as an accessible fallback, and consequential actions always keep `SecurityPolicy` confirmation dialogs.
+
 ## [1.0.0-alpha.1] — Initial Clean-Room Rebuild
 
 ### Implemented (Code + Automated Unit Tests)

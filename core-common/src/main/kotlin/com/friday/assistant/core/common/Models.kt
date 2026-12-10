@@ -120,6 +120,36 @@ data class VisualFrame(
 }
 
 @Serializable
+enum class VoiceLockStrictness(val threshold: Float, val label: String) {
+    RELAXED(0.72f, "Relaxed (0.72)"),
+    BALANCED(0.80f, "Balanced (0.80)"),
+    STRICT(0.86f, "Strict (0.86)"),
+}
+
+data class AudioClip(
+    val wavBytes: ByteArray,
+    val mimeType: String = "audio/wav",
+    val durationMs: Long = 0L,
+    val ownerScore: Float? = null,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is AudioClip) return false
+        return mimeType == other.mimeType &&
+            durationMs == other.durationMs &&
+            ownerScore == other.ownerScore &&
+            wavBytes.contentEquals(other.wavBytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = wavBytes.contentHashCode()
+        result = 31 * result + mimeType.hashCode()
+        result = 31 * result + durationMs.hashCode()
+        return result
+    }
+}
+
+@Serializable
 data class AssistantSettings(
     val userNickname: String = "boss",
     val providerType: AiProviderType = AiProviderType.GEMINI,
@@ -133,6 +163,8 @@ data class AssistantSettings(
     val ttsVoiceName: String = "",
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "hey friday",
+    val ownerVoiceLockEnabled: Boolean = false,
+    val voiceLockStrictness: VoiceLockStrictness = VoiceLockStrictness.BALANCED,
     val optInWeather: Boolean = false,
     val optInWorldMonitor: Boolean = false,
     val optInWebSearch: Boolean = false,

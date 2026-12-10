@@ -155,7 +155,7 @@ class GeminiReasoningEngine(
                     }
                 }
 
-                // Current user turn (+ optional visual frame)
+                // Current user turn (+ optional visual frame and/or verified owner audio clip)
                 add(
                     buildJsonObject {
                         put("role", "user")
@@ -163,6 +163,20 @@ class GeminiReasoningEngine(
                             "parts",
                             buildJsonArray {
                                 add(buildJsonObject { put("text", request.userPrompt) })
+                                request.audioClip?.let { clip ->
+                                    val b64Audio = Base64.getEncoder().encodeToString(clip.wavBytes)
+                                    add(
+                                        buildJsonObject {
+                                            put(
+                                                "inline_data",
+                                                buildJsonObject {
+                                                    put("mime_type", clip.mimeType)
+                                                    put("data", b64Audio)
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
                                 request.visualFrame?.let { frame ->
                                     val b64 = Base64.getEncoder().encodeToString(frame.jpegBytes)
                                     add(

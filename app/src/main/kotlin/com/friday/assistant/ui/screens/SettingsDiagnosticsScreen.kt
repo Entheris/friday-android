@@ -40,7 +40,9 @@ import com.friday.assistant.FridayUiState
 import com.friday.assistant.core.brain.GeminiReasoningEngine
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.VoiceLockStrictness
 import com.friday.assistant.core.memory.SecretKeys
+import com.friday.assistant.core.voice.OwnerVoiceprintStore
 import com.friday.assistant.ui.theme.FridayColors
 
 @Composable
@@ -55,6 +57,9 @@ fun SettingsDiagnosticsScreen(
     onEnrollWakeWord: () -> Unit,
     onClearWakeWord: () -> Unit,
     onToggleWakeWord: (Boolean) -> Unit,
+    onEnrollOwnerVoice: () -> Unit,
+    onTestOwnerVoice: () -> Unit,
+    onClearOwnerVoice: () -> Unit,
     onOpenNotificationAccessSettings: () -> Unit,
     onShareDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
@@ -75,7 +80,132 @@ fun SettingsDiagnosticsScreen(
     ) {
         item {
             Text("SETTINGS & DIAGNOSTICS", style = MaterialTheme.typography.headlineSmall, color = FridayColors.TextPrimary)
-            Text("ENCRYPTED BYOK PROVIDERS • VOICE • COMPATIBILITY", style = MaterialTheme.typography.labelSmall, color = FridayColors.CyanGlow)
+            Text("OWNER VOICE LOCK • ENCRYPTED BYOK • COMPATIBILITY", style = MaterialTheme.typography.labelSmall, color = FridayColors.CyanGlow)
+        }
+
+        // 0. Owner Voice Lock (Your Voice Only)
+        item {
+            val sampleCount = uiState.ownerVoiceSamples.size
+            val nextPrompt = OwnerVoiceprintStore.ENROLLMENT_PROMPTS[sampleCount % OwnerVoiceprintStore.ENROLLMENT_PROMPTS.size]
+            Card(
+                colors = CardDefaults.cardColors(containerColor = FridayColors.HudCard),
+                border = BorderStroke(
+                    1.dp,
+                    if (uiState.settings.ownerVoiceLockEnabled) FridayColors.Emerald.copy(alpha = 0.65f) else FridayColors.CyanGlow.copy(alpha = 0.45f),
+                ),
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("OWNER VOICE LOCK (YOUR VOICE ONLY)", style = MaterialTheme.typography.labelMedium, color = FridayColors.Emerald)
+                    Text(
+                        "On-device MFCC + pitch voiceprint verification (AES-256-GCM encrypted locally; zero enrollment audio leaves your phone). When enabled, FRIDAY rejects spoken commands & wake words from other voices.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = FridayColors.TextSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Respond to my voice only", color = FridayColors.TextPrimary)
+                            Text(
+                                text = "Enrolled voiceprint samples: $sampleCount/${OwnerVoiceprintStore.MAX_SAMPLES} (3+ recommended)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (sampleCount >= 3) FridayColors.Emerald else FridayColors.Amber,
+                            )
+                        }
+                        Switch(
+                            checked = uiState.settings.ownerVoiceLockEnabled,
+                            onCheckedChange = { enabled ->
+                                if (enabled && sampleCount == 0) {
+                                    onEnrollOwnerVoice()
+                                } else {
+                                    onUpdateSettings { it.copy(ownerVoiceLockEnabled = enabled) }
+                                }
+                            },
+                        )
+                    }
+
+                    Surface(
+                        color = FridayColors.HudSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, FridayColors.HudBorder),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "ENROLLMENT PROMPT #${(sampleCount % OwnerVoiceprintStore.ENROLLMENT_PROMPTS.size) + 1}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = FridayColors.CyanGlow,
+                            )
+                            Text(
+                                text = "\"$nextPrompt\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = FridayColors.TextPrimary,
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = onEnrollOwnerVoice,
+                            enabled = !uiState.isRecordingOwnerVoice,
+                            colors = ButtonDefaults.buttonColors(containerColor = FridayColors.CyanGlow, contentColor = FridayColors.VoidBlack),
+                        ) {
+                            Text(if (uiState.isRecordingOwnerVoice) "Listening..." else "Record Voice Sample")
+                        }
+                        OutlinedButton(
+                            onClick = onTestOwnerVoice,
+                            enabled = !uiState.isRecordingOwnerVoice && sampleCount > 0,
+                        ) {
+                            Text("Test Voice", color = FridayColors.CyanSoft)
+                        }
+                    }
+
+                    if (sampleCount > 0) {
+                        OutlinedButton(onClick = onClearOwnerVoice) {
+                            Text("Wipe Voiceprint", color = FridayColors.Crimson)
+                        }
+                    }
+
+                    Text("Verification Strictness:", style = MaterialTheme.typography.labelSmall, color = FridayColors.TextMuted)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                        VoiceLockStrictness.entries.forEach { tier ->
+                            FilterChip(
+                                selected = uiState.settings.voiceLockStrictness == tier,
+                                onClick = { onUpdateSettings { it.copy(voiceLockStrictness = tier) } },
+                                label = { Text(tier.label) },
+                            )
+                        }
+                    }
+
+                    if (uiState.ownerVoiceStatus.isNotBlank()) {
+                        Text(uiState.ownerVoiceStatus, style = MaterialTheme.typography.bodySmall, color = FridayColors.CyanSoft)
+                    }
+
+                    uiState.lastVoiceVerification?.let { v ->
+                        Surface(
+                            color = (if (v.isOwner) FridayColors.Emerald else FridayColors.Crimson).copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, (if (v.isOwner) FridayColors.Emerald else FridayColors.Crimson).copy(alpha = 0.45f)),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = "${if (v.isOwner) "OWNER VERIFIED" else "VOICE REJECTED"} • Score: ${String.format("%.2f", v.similarityScore)} / ${String.format("%.2f", v.threshold)} • Pitch: ${String.format("%.0f", v.estimatedPitchHz)} Hz",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (v.isOwner) FridayColors.Emerald else FridayColors.Crimson,
+                                modifier = Modifier.padding(10.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        "Honest security note: Acoustic MFCC + pitch verification strongly filters out other speakers in the room, but is not a cryptographic anti-replay biometric (a clear recording of your voice, very similar voices, or loud background noise may affect matching). Typed chat stays available as an accessible fallback, and consequential tools always keep SecurityPolicy confirmation.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = FridayColors.TextMuted,
+                    )
+                }
+            }
         }
 
         // 1. AI Provider Setup (Zero hardcoded keys)

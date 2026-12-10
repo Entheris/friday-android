@@ -204,6 +204,10 @@ class WakeWordEngine(
     @SuppressLint("MissingPermission")
     fun startListeningLoop(
         threshold: Float = WakeWordMatcher.DEFAULT_THRESHOLD,
+        ownerSamplesProvider: () -> List<OwnerVoiceprintSample> = { emptyList() },
+        requireOwnerVoice: () -> Boolean = { false },
+        ownerThresholdProvider: () -> Float = { 0.80f },
+        onSpeakerRejected: (SpeakerVerificationResult) -> Unit = {},
         onWakeWordDetected: (Float) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -263,6 +267,18 @@ class WakeWordEngine(
                         val sig = WakeWordMatcher.extractSignature(ordered)
                         val score = WakeWordMatcher.bestMatchScore(sig, templates)
                         if (score >= threshold) {
+                            if (requireOwnerVoice()) {
+                                val verification = SpeakerVoiceprintExtractor.verify(
+                                    pcmSamples = ordered,
+                                    enrolledSamples = ownerSamplesProvider(),
+                                    threshold = ownerThresholdProvider(),
+                                )
+                                if (!verification.isOwner) {
+                                    lastTriggerMs = now
+                                    onSpeakerRejected(verification)
+                                    continue
+                                }
+                            }
                             lastTriggerMs = now
                             onWakeWordDetected(score)
                         }

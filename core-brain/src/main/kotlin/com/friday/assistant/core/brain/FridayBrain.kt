@@ -2,6 +2,7 @@ package com.friday.assistant.core.brain
 
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.AudioClip
 import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.DeviceCapabilities
 import com.friday.assistant.core.common.DiagnosticStore
@@ -37,6 +38,7 @@ data class PendingConfirmationSession(
     val priorTraces: List<ToolTraceEntry>,
     val priorToolRounds: List<Pair<List<ToolCallRequest>, List<ToolCallOutcome>>>,
     val visualFrame: VisualFrame?,
+    val audioClip: AudioClip? = null,
     val fromLocalFastPath: Boolean,
 )
 
@@ -87,6 +89,7 @@ class FridayBrain(
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
         visualFrame: VisualFrame? = null,
+        audioClip: AudioClip? = null,
         onStatusUpdate: (String) -> Unit = {},
     ): BrainTurnResult {
         val cleanPrompt = userPrompt.trim()
@@ -96,8 +99,8 @@ class FridayBrain(
             capabilities = capabilities,
         )
 
-        // Step 1: Check deterministic local intent fast-path (skip if visual frame is attached so LLM inspects image)
-        if (visualFrame == null) {
+        // Step 1: Check deterministic local intent fast-path (skip if visual frame or direct voice audio is attached)
+        if (visualFrame == null && audioClip == null) {
             val localIntent = localIntentParser.parse(cleanPrompt)
             if (localIntent != null && toolRegistry.getSpec(localIntent.toolName) != null) {
                 diagnostics.info("FridayBrain", "LocalIntentParser matched '${localIntent.toolName}' (${localIntent.confidenceReason})")
@@ -209,6 +212,7 @@ class FridayBrain(
             settings = settings,
             capabilities = capabilities,
             visualFrame = visualFrame,
+            audioClip = audioClip,
             priorTraces = emptyList(),
             priorToolRounds = emptyList(),
             onStatusUpdate = onStatusUpdate,
@@ -315,6 +319,7 @@ class FridayBrain(
             settings = settings,
             capabilities = capabilities,
             visualFrame = session.visualFrame,
+            audioClip = session.audioClip,
             priorTraces = session.priorTraces + trace,
             priorToolRounds = updatedRounds,
             onStatusUpdate = onStatusUpdate,
@@ -329,6 +334,7 @@ class FridayBrain(
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
         visualFrame: VisualFrame?,
+        audioClip: AudioClip?,
         priorTraces: List<ToolTraceEntry>,
         priorToolRounds: List<Pair<List<ToolCallRequest>, List<ToolCallOutcome>>>,
         onStatusUpdate: (String) -> Unit,
@@ -339,7 +345,7 @@ class FridayBrain(
         val traces = priorTraces.toMutableList()
         val rounds = priorToolRounds.toMutableList()
         var pendingUiAction = carryUiAction
-        val systemPrompt = buildSystemPrompt(settings, capabilities, memoryFacts, visualFrame != null)
+        val systemPrompt = buildSystemPrompt(settings, capabilities, memoryFacts, visualFrame != null, audioClip != null)
         val policyContext = PolicyContext(
             optInFlags = settings.optInMap(),
             capabilities = capabilities,
@@ -352,6 +358,7 @@ class FridayBrain(
                     history = history,
                     userPrompt = userPrompt,
                     visualFrame = visualFrame,
+                    audioClip = audioClip,
                     priorToolRounds = rounds,
                     toolRegistry = toolRegistry,
                     policyContext = policyContext,
@@ -421,6 +428,7 @@ class FridayBrain(
                                         priorTraces = traces.toList(),
                                         priorToolRounds = rounds.toList(),
                                         visualFrame = visualFrame,
+                                        audioClip = audioClip,
                                         fromLocalFastPath = false,
                                     ),
                                     interimMessage = "Need your go-ahead, $nickname: ${toolResult.request.humanSummary}",
@@ -526,6 +534,7 @@ class FridayBrain(
         capabilities: DeviceCapabilities,
         memoryFacts: List<MemoryFact>,
         hasVisualFrame: Boolean,
+        hasAudioClip: Boolean = false,
     ): String = buildString {
         val nick = settings.userNickname.ifBlank { "boss" }
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
@@ -541,6 +550,9 @@ class FridayBrain(
         appendLine(capabilities.summaryForPrompt())
         if (hasVisualFrame) {
             appendLine("An image snapshot from the user's screen or camera is attached to this turn. Base visual answers directly on what is clearly visible.")
+        }
+        if (hasAudioClip) {
+            appendLine("A verified voice recording from the phone's owner is attached as audio/wav. Listen directly to what the owner said, call any appropriate tools, and respond naturally.")
         }
         if (memoryFacts.isNotEmpty()) {
             appendLine()

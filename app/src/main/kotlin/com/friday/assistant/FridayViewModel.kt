@@ -12,6 +12,7 @@ import com.friday.assistant.core.brain.PendingConfirmationSession
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
 import com.friday.assistant.core.common.AssistantState
+import com.friday.assistant.core.common.AudioClip
 import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.CustomWebhookTool
 import com.friday.assistant.core.common.DeviceCapabilities
@@ -24,6 +25,10 @@ import com.friday.assistant.core.common.VisualSource
 import com.friday.assistant.core.memory.SecretKeys
 import com.friday.assistant.core.tools.ConfirmationRequest
 import com.friday.assistant.core.tools.ToolSpec
+import com.friday.assistant.core.voice.OwnerVoiceprintSample
+import com.friday.assistant.core.voice.OwnerVoiceprintStore
+import com.friday.assistant.core.voice.SpeakerVerificationResult
+import com.friday.assistant.core.voice.SpeakerVoiceprintExtractor
 import com.friday.assistant.core.voice.TtsVoiceOption
 import com.friday.assistant.core.voice.WakeWordTemplate
 import com.friday.assistant.feature.integrations.WeatherReport
@@ -70,6 +75,10 @@ data class FridayUiState(
     val wakeWordTemplates: List<WakeWordTemplate> = emptyList(),
     val isEnrollingWakeWord: Boolean = false,
     val wakeWordStatus: String = "",
+    val ownerVoiceSamples: List<OwnerVoiceprintSample> = emptyList(),
+    val isRecordingOwnerVoice: Boolean = false,
+    val ownerVoiceStatus: String = "",
+    val lastVoiceVerification: SpeakerVerificationResult? = null,
     val diagnosticEvents: List<DiagnosticEvent> = emptyList(),
     val registeredTools: List<ToolSpec> = emptyList(),
     val telemetryDrawerOpen: Boolean = false,
@@ -110,6 +119,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 liveCaption = greeting,
                 statusSubtext = buildProviderStatusTag(initialSettings),
                 wakeWordTemplates = container.wakeWordProfileStore.loadTemplates(),
+                ownerVoiceSamples = container.ownerVoiceprintStore.loadSamples(),
             )
         }
 
@@ -130,20 +140,43 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             ) { listening, speaking, amp, partial, voices ->
                 VoiceSnapshot(listening, speaking, amp, partial, voices)
             }.collect { v ->
+                val pcmRec = container.voiceUtteranceRecorder.isRecording.value
                 _uiState.update { state ->
                     val nextAssistantState = when {
                         state.pendingConfirmation != null -> AssistantState.AWAITING_CONFIRMATION
-                        v.listening -> AssistantState.LISTENING
+                        v.listening || pcmRec -> AssistantState.LISTENING
                         state.assistantState == AssistantState.THINKING -> AssistantState.THINKING
                         v.speaking -> AssistantState.SPEAKING
-                        else -> AssistantState.IDLE
+                        else -> state.assistantState.takeIf { it == AssistantState.ERROR } ?: AssistantState.IDLE
                     }
                     state.copy(
                         assistantState = nextAssistantState,
-                        amplitude = v.amp,
+                        amplitude = if (pcmRec) container.voiceUtteranceRecorder.amplitude.value else v.amp,
                         liveCaption = if (v.listening && v.partial.isNotBlank()) v.partial else state.liveCaption,
                         availableTtsVoices = v.voices,
                     )
+                }
+            }
+        }
+
+        viewModelScope.launch {
+            combine(
+                container.voiceUtteranceRecorder.isRecording,
+                container.voiceUtteranceRecorder.amplitude,
+            ) { recording, pcmAmp ->
+                recording to pcmAmp
+            }.collect { (recording, pcmAmp) ->
+                _uiState.update { state ->
+                    if (recording) {
+                        state.copy(
+                            assistantState = AssistantState.LISTENING,
+                            amplitude = pcmAmp,
+                        )
+                    } else if (state.assistantState == AssistantState.LISTENING && !container.voiceController.isListening.value) {
+                        state.copy(amplitude = 0f)
+                    } else {
+                        state
+                    }
                 }
             }
         }
@@ -250,17 +283,31 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Core Conversation Turn ---
-    fun submitUserPrompt(rawText: String) {
+    fun submitUserPrompt(rawText: String, audioClip: AudioClip? = null) {
         val text = rawText.trim()
-        if (text.isEmpty()) return
+        if (text.isEmpty() && audioClip == null) return
 
         container.voiceController.stopSpeaking()
 
         val attachedFrame = _uiState.value.latestVisualFrame
+        val attachmentLabel = buildList {
+            audioClip?.let { clip ->
+                val scoreTxt = clip.ownerScore?.let { " • score ${String.format("%.2f", it)}" }.orEmpty()
+                add("Owner-verified voice (${clip.durationMs / 1000.0}s$scoreTxt)")
+            }
+            attachedFrame?.let { add("${it.label} (${it.width}x${it.height})") }
+        }.joinToString(" + ").ifEmpty { null }
+
+        val displayUserText = if (audioClip != null && text.isEmpty()) {
+            "[Owner-verified voice command]"
+        } else {
+            text
+        }
+
         val userMsg = ChatMessage(
             role = MessageRole.USER,
-            content = text,
-            attachmentSummary = attachedFrame?.let { "${it.label} (${it.width}x${it.height})" },
+            content = displayUserText,
+            attachmentSummary = attachmentLabel,
         )
 
         viewModelScope.launch {
@@ -279,12 +326,17 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             val history = _uiState.value.messages.dropLast(1)
 
             val turnResult = container.brain.handleUserTurn(
-                userPrompt = text,
+                userPrompt = if (audioClip != null && text.isEmpty()) {
+                    "Listen carefully to the owner's attached voice command, call any appropriate tools, and reply concisely."
+                } else {
+                    text
+                },
                 history = history,
                 memoryFacts = facts,
                 settings = settings,
                 capabilities = caps,
                 visualFrame = attachedFrame,
+                audioClip = audioClip,
                 onStatusUpdate = { status ->
                     _uiState.update { it.copy(liveCaption = status) }
                 },
@@ -365,10 +417,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Voice & Wake Word ---
+    // --- Voice, Owner Voice Lock & Wake Word ---
     fun onVisualizerTapped(hasAudioPermission: Boolean, requestAudioPermission: () -> Unit) {
         if (container.voiceController.isSpeaking.value) {
             container.voiceController.stopSpeaking()
+            return
+        }
+        if (container.voiceUtteranceRecorder.isRecording.value) {
+            container.voiceUtteranceRecorder.stopEarly()
             return
         }
         if (container.voiceController.isListening.value) {
@@ -383,6 +439,125 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startVoiceCapture() {
+        val settings = container.settingsFlow.value
+        if (!settings.ownerVoiceLockEnabled) {
+            startStandardSpeechRecognition()
+            return
+        }
+
+        val enrolled = container.ownerVoiceprintStore.loadSamples()
+        if (enrolled.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    assistantState = AssistantState.ERROR,
+                    bannerMessage = "Owner Voice Lock is ON, but no voiceprint is enrolled yet. Enroll 3 samples in Settings -> Owner Voice Lock.",
+                    liveCaption = "Enroll your voiceprint in Settings first.",
+                )
+            }
+            return
+        }
+
+        val useGeminiDirectAudio = settings.providerType == AiProviderType.GEMINI &&
+            container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY)
+
+        if (useGeminiDirectAudio) {
+            // Single-pass verified capture: record full spoken command -> verify speaker locally -> send WAV to Gemini ONLY if owner
+            _uiState.update {
+                it.copy(
+                    assistantState = AssistantState.LISTENING,
+                    liveCaption = "Listening (Owner Voice Lock) — speak your command, tap orb when done...",
+                )
+            }
+            container.voiceUtteranceRecorder.recordSpokenCommand { result ->
+                result.fold(
+                    onSuccess = { pcm ->
+                        val verification = SpeakerVoiceprintExtractor.verify(
+                            pcmSamples = pcm,
+                            enrolledSamples = enrolled,
+                            threshold = settings.voiceLockStrictness.threshold,
+                        )
+                        _uiState.update { it.copy(lastVoiceVerification = verification) }
+                        if (!verification.isOwner) {
+                            container.diagnostics.warn("OwnerVoiceLock", "Rejected voice command: ${verification.reason}")
+                            _uiState.update {
+                                it.copy(
+                                    assistantState = AssistantState.ERROR,
+                                    liveCaption = "Voice not recognized as owner. Ignored.",
+                                    bannerMessage = verification.reason,
+                                )
+                            }
+                        } else {
+                            container.diagnostics.info("OwnerVoiceLock", "Verified owner voice: ${verification.reason}")
+                            val wav = SpeakerVoiceprintExtractor.encodePcmToWav(pcm)
+                            val durMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
+                            submitUserPrompt(
+                                rawText = "",
+                                audioClip = AudioClip(
+                                    wavBytes = wav,
+                                    durationMs = durMs,
+                                    ownerScore = verification.similarityScore,
+                                ),
+                            )
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                assistantState = AssistantState.IDLE,
+                                bannerMessage = err.message ?: "Voice recording failed.",
+                            )
+                        }
+                    },
+                )
+            }
+        } else {
+            // Universal offline / OpenAI-compatible path: 2.2s local speaker check -> unlock SpeechRecognizer ONLY if verified owner
+            _uiState.update {
+                it.copy(
+                    assistantState = AssistantState.LISTENING,
+                    liveCaption = "Owner Voice Check — say \"Hey FRIDAY\" to unlock voice...",
+                )
+            }
+            container.voiceUtteranceRecorder.recordFixedWindow(durationMs = 2200L) { result ->
+                result.fold(
+                    onSuccess = { pcm ->
+                        val verification = SpeakerVoiceprintExtractor.verify(
+                            pcmSamples = pcm,
+                            enrolledSamples = enrolled,
+                            threshold = settings.voiceLockStrictness.threshold,
+                        )
+                        _uiState.update { it.copy(lastVoiceVerification = verification) }
+                        if (!verification.isOwner) {
+                            container.diagnostics.warn("OwnerVoiceLock", "Rejected unlock check: ${verification.reason}")
+                            _uiState.update {
+                                it.copy(
+                                    assistantState = AssistantState.ERROR,
+                                    liveCaption = "Voice not recognized as owner. Ignored.",
+                                    bannerMessage = verification.reason,
+                                )
+                            }
+                        } else {
+                            container.diagnostics.info("OwnerVoiceLock", "Owner unlocked voice command (${verification.reason})")
+                            _uiState.update {
+                                it.copy(liveCaption = "Owner verified (${String.format("%.2f", verification.similarityScore)}) — speak your command...")
+                            }
+                            startStandardSpeechRecognition()
+                        }
+                    },
+                    onFailure = { err ->
+                        _uiState.update {
+                            it.copy(
+                                assistantState = AssistantState.IDLE,
+                                bannerMessage = err.message ?: "Voice verification capture failed.",
+                            )
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    private fun startStandardSpeechRecognition() {
         container.voiceController.startListening(
             onFinalTranscript = { transcript ->
                 submitUserPrompt(transcript)
@@ -396,6 +571,116 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 }
             },
         )
+    }
+
+    fun enrollOwnerVoiceSample() {
+        val currentSamples = container.ownerVoiceprintStore.loadSamples()
+        val promptIdx = currentSamples.size % OwnerVoiceprintStore.ENROLLMENT_PROMPTS.size
+        val prompt = OwnerVoiceprintStore.ENROLLMENT_PROMPTS[promptIdx]
+        _uiState.update {
+            it.copy(
+                isRecordingOwnerVoice = true,
+                ownerVoiceStatus = "Recording 2.8s — read clearly: \"$prompt\"",
+            )
+        }
+        container.voiceUtteranceRecorder.recordFixedWindow(durationMs = 2800L) { res ->
+            res.fold(
+                onSuccess = { pcm ->
+                    val extracted = SpeakerVoiceprintExtractor.extract(pcm)
+                    if (extracted == null) {
+                        _uiState.update {
+                            it.copy(
+                                isRecordingOwnerVoice = false,
+                                ownerVoiceStatus = "Sample was too quiet or short. Speak clearly at normal volume near the phone.",
+                            )
+                        }
+                        return@fold
+                    }
+                    val sample = OwnerVoiceprintSample(
+                        id = "ovp-${System.currentTimeMillis()}",
+                        promptLabel = prompt,
+                        embedding = extracted.embedding,
+                        meanPitchHz = extracted.meanPitchHz,
+                        voicedFrameCount = extracted.voicedFrames,
+                    )
+                    val updated = container.ownerVoiceprintStore.addSample(sample)
+                    if (updated.size >= 3 && !container.settingsFlow.value.ownerVoiceLockEnabled) {
+                        updateSettings { it.copy(ownerVoiceLockEnabled = true) }
+                    }
+                    container.diagnostics.info(
+                        "OwnerVoiceLock",
+                        "Enrolled sample #${updated.size} (voicedFrames=${extracted.voicedFrames}, pitch=${String.format("%.0f", extracted.meanPitchHz)}Hz)",
+                    )
+                    _uiState.update {
+                        it.copy(
+                            isRecordingOwnerVoice = false,
+                            ownerVoiceSamples = updated,
+                            ownerVoiceStatus = "Enrolled sample #${updated.size}/${OwnerVoiceprintStore.MAX_SAMPLES} " +
+                                "(est. pitch ${String.format("%.0f", extracted.meanPitchHz)} Hz, ${extracted.voicedFrames} voiced frames). " +
+                                if (updated.size >= 3) "Owner Voice Lock ready!" else "Record ${3 - updated.size} more sample(s) for best accuracy.",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRecordingOwnerVoice = false,
+                            ownerVoiceStatus = err.message ?: "Voiceprint recording failed.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun testOwnerVoiceLive() {
+        val samples = container.ownerVoiceprintStore.loadSamples()
+        if (samples.isEmpty()) {
+            _uiState.update { it.copy(ownerVoiceStatus = "Enroll at least 1 voice sample first (3 recommended).") }
+            return
+        }
+        val threshold = container.settingsFlow.value.voiceLockStrictness.threshold
+        _uiState.update {
+            it.copy(
+                isRecordingOwnerVoice = true,
+                ownerVoiceStatus = "Recording 2.4s live test — speak now (try your own voice, then test someone else!)...",
+            )
+        }
+        container.voiceUtteranceRecorder.recordFixedWindow(durationMs = 2400L) { res ->
+            res.fold(
+                onSuccess = { pcm ->
+                    val verification = SpeakerVoiceprintExtractor.verify(pcm, samples, threshold)
+                    _uiState.update {
+                        it.copy(
+                            isRecordingOwnerVoice = false,
+                            lastVoiceVerification = verification,
+                            ownerVoiceStatus = "${if (verification.isOwner) "PASS" else "REJECTED"}: ${verification.reason} " +
+                                "(pitch ${String.format("%.0f", verification.estimatedPitchHz)} Hz)",
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isRecordingOwnerVoice = false,
+                            ownerVoiceStatus = err.message ?: "Live voice test failed.",
+                        )
+                    }
+                },
+            )
+        }
+    }
+
+    fun clearOwnerVoiceprint() {
+        container.ownerVoiceprintStore.clearAll()
+        updateSettings { it.copy(ownerVoiceLockEnabled = false) }
+        _uiState.update {
+            it.copy(
+                ownerVoiceSamples = emptyList(),
+                lastVoiceVerification = null,
+                ownerVoiceStatus = "Encrypted owner voiceprint wiped and Owner Voice Lock disabled.",
+            )
+        }
     }
 
     fun enrollWakeWordSample() {
@@ -436,6 +721,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         updateSettings { it.copy(wakeWordEnabled = enabled) }
         if (enabled) {
             container.wakeWordEngine.startListeningLoop(
+                ownerSamplesProvider = { container.ownerVoiceprintStore.loadSamples() },
+                requireOwnerVoice = { container.settingsFlow.value.ownerVoiceLockEnabled },
+                ownerThresholdProvider = { container.settingsFlow.value.voiceLockStrictness.threshold },
+                onSpeakerRejected = { rejection ->
+                    container.diagnostics.warn("WakeWord", "Ignored non-owner wake word: ${rejection.reason}")
+                    _uiState.update { it.copy(lastVoiceVerification = rejection) }
+                },
                 onWakeWordDetected = { score ->
                     container.diagnostics.info("WakeWord", "Wake-word matched (score=${String.format("%.2f", score)})")
                     container.wakeWordEngine.stopListeningLoop()
@@ -446,7 +738,15 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(wakeWordStatus = err, bannerMessage = err) }
                 },
             )
-            _uiState.update { it.copy(wakeWordStatus = "Foreground wake-word detector active (uses extra battery while open).") }
+            _uiState.update {
+                it.copy(
+                    wakeWordStatus = if (container.settingsFlow.value.ownerVoiceLockEnabled) {
+                        "Foreground wake-word + Owner Voice Lock active (ignores other speakers)."
+                    } else {
+                        "Foreground wake-word detector active (uses extra battery while open)."
+                    },
+                )
+            }
         } else {
             container.wakeWordEngine.stopListeningLoop()
             _uiState.update { it.copy(wakeWordStatus = "Wake-word detector paused.") }

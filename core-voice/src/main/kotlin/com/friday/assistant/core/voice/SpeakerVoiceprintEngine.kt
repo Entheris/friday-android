@@ -1,0 +1,496 @@
+package com.friday.assistant.core.voice
+
+import android.content.Context
+import com.friday.assistant.core.memory.CryptoEngine
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.ByteArrayOutputStream
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.ln
+import kotlin.math.ln1p
+import kotlin.math.log10
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+@Serializable
+data class OwnerVoiceprintSample(
+    val id: String,
+    val promptLabel: String,
+    val embedding: List<Float>,
+    val meanPitchHz: Float,
+    val voicedFrameCount: Int,
+    val enrolledAtMs: Long = System.currentTimeMillis(),
+)
+
+data class SpeakerVerificationResult(
+    val isOwner: Boolean,
+    val similarityScore: Float,
+    val threshold: Float,
+    val estimatedPitchHz: Float,
+    val voicedFrames: Int,
+    val reason: String,
+)
+
+/**
+ * Pure-Kotlin on-device acoustic speaker verification using:
+ * - Pre-emphasis + Hamming windowed 512-pt Radix-2 FFT
+ * - 26-band Mel filterbank + DCT-II -> 12 MFCC means + 12 MFCC std devs (c1..c12; loudness c0 excluded)
+ * - Autocorrelation pitch estimation (F0 in 75..400 Hz) + spectral centroid statistics
+ *
+ * All audio processing runs strictly on-device. No voice enrollment audio ever leaves the phone.
+ * Note: Acoustic speaker verification blocks casual other speakers, but is NOT a cryptographic/anti-replay biometric.
+ */
+object SpeakerVoiceprintExtractor {
+    const val SAMPLE_RATE_HZ = 16_000
+    private const val FRAME_SIZE = 512
+    private const val FRAME_HOP = 256
+    private const val NUM_MEL_FILTERS = 26
+    private const val NUM_MFCC = 13 // keep c1..c12 (12 coeffs)
+    private const val MIN_VOICED_FRAMES = 10
+
+    private val hammingWindow = FloatArray(FRAME_SIZE) { i ->
+        (0.54 - 0.46 * cos(2.0 * PI * i / (FRAME_SIZE - 1))).toFloat()
+    }
+
+    private val melFilterBank: Array<FloatArray> by lazy { buildMelFilterBank() }
+
+    data class ExtractedVoiceprint(
+        val embedding: List<Float>,
+        val meanPitchHz: Float,
+        val voicedFrames: Int,
+    )
+
+    fun extract(pcmSamples: ShortArray): ExtractedVoiceprint? {
+        if (pcmSamples.size < FRAME_SIZE * 4) return null
+
+        // Convert to normalized float + pre-emphasis (boosts vocal tract formants)
+        val signal = FloatArray(pcmSamples.size)
+        var prev = 0f
+        for (i in pcmSamples.indices) {
+            val s = pcmSamples[i] / 32768f
+            signal[i] = s - 0.97f * prev
+            prev = s
+        }
+
+        // Compute frame RMS energies for adaptive VAD
+        val frameStarts = mutableListOf<Int>()
+        val frameRms = mutableListOf<Float>()
+        var pos = 0
+        while (pos + FRAME_SIZE <= signal.size) {
+            var sumSq = 0.0
+            for (i in 0 until FRAME_SIZE) {
+                val raw = pcmSamples[pos + i] / 32768.0
+                sumSq += raw * raw
+            }
+            frameStarts.add(pos)
+            frameRms.add(sqrt(sumSq / FRAME_SIZE).toFloat())
+            pos += FRAME_HOP
+        }
+
+        val maxRms = frameRms.maxOrNull() ?: 0f
+        if (maxRms < 0.015f) return null // Too quiet / pure room silence
+
+        val energyGate = maxOf(0.012f, maxRms * 0.18f)
+        val mfccFrames = mutableListOf<FloatArray>()
+        val pitchSamples = mutableListOf<Float>()
+        val centroidSamples = mutableListOf<Float>()
+
+        val real = FloatArray(FRAME_SIZE)
+        val imag = FloatArray(FRAME_SIZE)
+        val rawFrame = FloatArray(FRAME_SIZE)
+
+        for (idx in frameStarts.indices) {
+            if (frameRms[idx] < energyGate) continue
+            val start = frameStarts[idx]
+
+            // Estimate pitch F0 on un-preemphasized raw frame
+            for (i in 0 until FRAME_SIZE) {
+                rawFrame[i] = pcmSamples[start + i] / 32768f
+            }
+            estimatePitchHz(rawFrame)?.let { pitchSamples.add(it) }
+
+            // Windowed FFT for spectral centroid + Mel MFCCs
+            for (i in 0 until FRAME_SIZE) {
+                real[i] = signal[start + i] * hammingWindow[i]
+                imag[i] = 0f
+            }
+            fftInPlace(real, imag)
+
+            val halfN = FRAME_SIZE / 2 + 1
+            val power = FloatArray(halfN)
+            var weightedFreq = 0.0
+            var totalMag = 0.0
+            val binHz = SAMPLE_RATE_HZ.toDouble() / FRAME_SIZE
+
+            for (k in 0 until halfN) {
+                val p = real[k] * real[k] + imag[k] * imag[k]
+                power[k] = p
+                val mag = sqrt(p.toDouble())
+                weightedFreq += mag * (k * binHz)
+                totalMag += mag
+            }
+            if (totalMag > 1e-6) {
+                centroidSamples.add((weightedFreq / totalMag).toFloat())
+            }
+
+            // Apply 26 Mel triangular filters -> log energy
+            val logMel = FloatArray(NUM_MEL_FILTERS)
+            for (m in 0 until NUM_MEL_FILTERS) {
+                var e = 0.0
+                val weights = melFilterBank[m]
+                for (k in 0 until halfN) {
+                    e += power[k] * weights[k]
+                }
+                logMel[m] = ln(e + 1e-8).toFloat()
+            }
+
+            // DCT-II -> MFCC c1..c12 (exclude c0 so loudness changes don't break matching)
+            val mfcc = FloatArray(NUM_MFCC - 1)
+            for (c in 1 until NUM_MFCC) {
+                var sum = 0.0
+                for (m in 0 until NUM_MEL_FILTERS) {
+                    sum += logMel[m] * cos(PI * c * (m + 0.5) / NUM_MEL_FILTERS)
+                }
+                mfcc[c - 1] = sum.toFloat()
+            }
+            mfccFrames.add(mfcc)
+        }
+
+        if (mfccFrames.size < MIN_VOICED_FRAMES) return null
+
+        // Cepstral Mean & Std pooling across voiced frames
+        val dims = NUM_MFCC - 1 // 12
+        val means = FloatArray(dims)
+        val stds = FloatArray(dims)
+        for (f in mfccFrames) {
+            for (d in 0 until dims) means[d] += f[d]
+        }
+        for (d in 0 until dims) means[d] /= mfccFrames.size
+        for (f in mfccFrames) {
+            for (d in 0 until dims) {
+                val diff = f[d] - means[d]
+                stds[d] += diff * diff
+            }
+        }
+        for (d in 0 until dims) stds[d] = sqrt(stds[d] / mfccFrames.size)
+
+        val meanPitch = if (pitchSamples.isNotEmpty()) pitchSamples.average().toFloat() else 0f
+        val stdPitch = if (pitchSamples.size > 1) {
+            sqrt(pitchSamples.map { (it - meanPitch) * (it - meanPitch) }.average()).toFloat()
+        } else {
+            0f
+        }
+        val meanCentroid = if (centroidSamples.isNotEmpty()) centroidSamples.average().toFloat() else 0f
+        val stdCentroid = if (centroidSamples.size > 1) {
+            sqrt(centroidSamples.map { (it - meanCentroid) * (it - meanCentroid) }.average()).toFloat()
+        } else {
+            0f
+        }
+
+        // Pack 28-dim voiceprint vector with balanced acoustic scaling
+        val vec = FloatArray(dims * 2 + 4)
+        for (d in 0 until dims) {
+            vec[d] = means[d]
+            vec[dims + d] = stds[d] * 0.55f
+        }
+        vec[dims * 2] = (meanPitch / 250f) * 3.5f
+        vec[dims * 2 + 1] = (stdPitch / 100f) * 1.2f
+        vec[dims * 2 + 2] = (meanCentroid / 2500f) * 2.5f
+        vec[dims * 2 + 3] = (stdCentroid / 1200f) * 1.0f
+
+        return ExtractedVoiceprint(
+            embedding = normalizeL2(vec).toList(),
+            meanPitchHz = meanPitch,
+            voicedFrames = mfccFrames.size,
+        )
+    }
+
+    fun verify(
+        pcmSamples: ShortArray,
+        enrolledSamples: List<OwnerVoiceprintSample>,
+        threshold: Float,
+    ): SpeakerVerificationResult {
+        if (enrolledSamples.isEmpty()) {
+            return SpeakerVerificationResult(
+                isOwner = false,
+                similarityScore = 0f,
+                threshold = threshold,
+                estimatedPitchHz = 0f,
+                voicedFrames = 0,
+                reason = "No owner voiceprint enrolled yet. Enroll 3 samples in Settings -> Owner Voice Lock.",
+            )
+        }
+
+        val extracted = extract(pcmSamples)
+            ?: return SpeakerVerificationResult(
+                isOwner = false,
+                similarityScore = 0f,
+                threshold = threshold,
+                estimatedPitchHz = 0f,
+                voicedFrames = 0,
+                reason = "Voice sample was too short or too quiet to verify. Speak clearly near the mic.",
+            )
+
+        val dim = extracted.embedding.size
+        val validTemplates = enrolledSamples.filter { it.embedding.size == dim }
+        if (validTemplates.isEmpty()) {
+            return SpeakerVerificationResult(
+                isOwner = false,
+                similarityScore = 0f,
+                threshold = threshold,
+                estimatedPitchHz = extracted.meanPitchHz,
+                voicedFrames = extracted.voicedFrames,
+                reason = "Stored voiceprint format mismatch; please re-enroll your voice.",
+            )
+        }
+
+        // Centroid embedding of enrolled owner samples
+        val centroid = FloatArray(dim)
+        for (sample in validTemplates) {
+            for (i in 0 until dim) centroid[i] += sample.embedding[i]
+        }
+        val normalizedCentroid = normalizeL2(centroid).toList()
+
+        val centroidSim = cosineSimilarity(extracted.embedding, normalizedCentroid)
+        val bestSampleSim = validTemplates.maxOf { cosineSimilarity(extracted.embedding, it.embedding) }
+        var combined = (0.68f * centroidSim + 0.32f * bestSampleSim).coerceIn(-1f, 1f)
+
+        // Apply pitch sanity check if both candidate and owner have valid F0 estimates
+        val ownerPitches = validTemplates.map { it.meanPitchHz }.filter { it > 65f }
+        if (extracted.meanPitchHz > 65f && ownerPitches.isNotEmpty()) {
+            val ownerMeanPitch = ownerPitches.average().toFloat()
+            val pitchRatioDiff = abs(extracted.meanPitchHz - ownerMeanPitch) / ownerMeanPitch
+            // Voices differing by >35% in fundamental frequency incur an acoustic penalty
+            if (pitchRatioDiff > 0.35f) {
+                val penalty = ((pitchRatioDiff - 0.35f) * 0.45f).coerceAtMost(0.30f)
+                combined = (combined - penalty).coerceAtLeast(0f)
+            }
+        }
+
+        val matched = combined >= threshold
+        val reason = if (matched) {
+            "Owner voice verified (score ${String.format("%.2f", combined)} >= ${String.format("%.2f", threshold)})."
+        } else {
+            "Voice rejected — not recognized as owner (score ${String.format("%.2f", combined)} < ${String.format("%.2f", threshold)})."
+        }
+
+        return SpeakerVerificationResult(
+            isOwner = matched,
+            similarityScore = combined,
+            threshold = threshold,
+            estimatedPitchHz = extracted.meanPitchHz,
+            voicedFrames = extracted.voicedFrames,
+            reason = reason,
+        )
+    }
+
+    /** Encode 16 kHz mono 16-bit PCM into a standard RIFF WAV byte array (RAM only). */
+    fun encodePcmToWav(pcmSamples: ShortArray, sampleRateHz: Int = SAMPLE_RATE_HZ): ByteArray {
+        val dataBytes = pcmSamples.size * 2
+        val totalSize = 36 + dataBytes
+        val out = ByteArrayOutputStream(44 + dataBytes)
+        fun writeAscii(s: String) = out.write(s.toByteArray(Charsets.US_ASCII))
+        fun writeIntLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
+            out.write((v shr 16) and 0xFF)
+            out.write((v shr 24) and 0xFF)
+        }
+        fun writeShortLE(v: Int) {
+            out.write(v and 0xFF)
+            out.write((v shr 8) and 0xFF)
+        }
+
+        writeAscii("RIFF")
+        writeIntLE(totalSize)
+        writeAscii("WAVE")
+        writeAscii("fmt ")
+        writeIntLE(16) // PCM chunk size
+        writeShortLE(1) // PCM format
+        writeShortLE(1) // Mono
+        writeIntLE(sampleRateHz)
+        writeIntLE(sampleRateHz * 2) // Byte rate
+        writeShortLE(2) // Block align
+        writeShortLE(16) // Bits per sample
+        writeAscii("data")
+        writeIntLE(dataBytes)
+        for (s in pcmSamples) {
+            writeShortLE(s.toInt())
+        }
+        return out.toByteArray()
+    }
+
+    private fun estimatePitchHz(frame: FloatArray): Float? {
+        // Autocorrelation over human pitch range 75 Hz .. 400 Hz
+        val minLag = SAMPLE_RATE_HZ / 400 // 40
+        val maxLag = (SAMPLE_RATE_HZ / 75).coerceAtMost(frame.size - 1) // 213
+        var zeroLagEnergy = 0.0
+        for (v in frame) zeroLagEnergy += v * v
+        if (zeroLagEnergy < 1e-4) return null
+
+        var bestLag = -1
+        var bestCorr = 0.0
+        for (lag in minLag..maxLag) {
+            var corr = 0.0
+            val limit = frame.size - lag
+            for (i in 0 until limit) {
+                corr += frame[i] * frame[i + lag]
+            }
+            val normCorr = corr / zeroLagEnergy
+            if (normCorr > bestCorr) {
+                bestCorr = normCorr
+                bestLag = lag
+            }
+        }
+        return if (bestLag > 0 && bestCorr > 0.32) {
+            SAMPLE_RATE_HZ.toFloat() / bestLag.toFloat()
+        } else {
+            null
+        }
+    }
+
+    private fun buildMelFilterBank(): Array<FloatArray> {
+        val halfN = FRAME_SIZE / 2 + 1
+        val lowMel = hzToMel(80.0)
+        val highMel = hzToMel(7600.0)
+        val melPoints = DoubleArray(NUM_MEL_FILTERS + 2) { i ->
+            lowMel + (highMel - lowMel) * i / (NUM_MEL_FILTERS + 1)
+        }
+        val binIndices = IntArray(melPoints.size) { i ->
+            val hz = melToHz(melPoints[i])
+            ((FRAME_SIZE + 1) * hz / SAMPLE_RATE_HZ).toInt().coerceIn(0, halfN - 1)
+        }
+
+        return Array(NUM_MEL_FILTERS) { m ->
+            val weights = FloatArray(halfN)
+            val left = binIndices[m]
+            val center = binIndices[m + 1]
+            val right = binIndices[m + 2]
+            if (center > left) {
+                for (k in left..center) {
+                    weights[k] = ((k - left).toDouble() / (center - left)).toFloat()
+                }
+            }
+            if (right > center) {
+                for (k in center..right) {
+                    weights[k] = ((right - k).toDouble() / (right - center)).toFloat()
+                }
+            }
+            weights
+        }
+    }
+
+    private fun hzToMel(hz: Double): Double = 2595.0 * log10(1.0 + hz / 700.0)
+    private fun melToHz(mel: Double): Double = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+
+    private fun fftInPlace(real: FloatArray, imag: FloatArray) {
+        val n = real.size
+        var j = 0
+        for (i in 1 until n) {
+            var bit = n shr 1
+            while (j and bit != 0) {
+                j = j xor bit
+                bit = bit shr 1
+            }
+            j = j xor bit
+            if (i < j) {
+                val tr = real[i]; real[i] = real[j]; real[j] = tr
+                val ti = imag[i]; imag[i] = imag[j]; imag[j] = ti
+            }
+        }
+        var len = 2
+        while (len <= n) {
+            val angle = -2.0 * PI / len
+            val wLenR = cos(angle).toFloat()
+            val wLenI = sin(angle).toFloat()
+            var i = 0
+            while (i < n) {
+                var wR = 1f
+                var wI = 0f
+                val half = len / 2
+                for (k in 0 until half) {
+                    val uR = real[i + k]
+                    val uI = imag[i + k]
+                    val vR = real[i + k + half] * wR - imag[i + k + half] * wI
+                    val vI = real[i + k + half] * wI + imag[i + k + half] * wR
+                    real[i + k] = uR + vR
+                    imag[i + k] = uI + vI
+                    real[i + k + half] = uR - vR
+                    imag[i + k + half] = uI - vI
+                    val nextWR = wR * wLenR - wI * wLenI
+                    wI = wR * wLenI + wI * wLenR
+                    wR = nextWR
+                }
+                i += len
+            }
+            len = len shl 1
+        }
+    }
+
+    private fun cosineSimilarity(a: List<Float>, b: List<Float>): Float {
+        if (a.isEmpty() || a.size != b.size) return 0f
+        var dot = 0.0
+        var normA = 0.0
+        var normB = 0.0
+        for (i in a.indices) {
+            dot += a[i] * b[i]
+            normA += a[i] * a[i]
+            normB += b[i] * b[i]
+        }
+        val denom = sqrt(normA) * sqrt(normB)
+        return if (denom <= 1e-8) 0f else (dot / denom).toFloat().coerceIn(-1f, 1f)
+    }
+
+    private fun normalizeL2(vec: FloatArray): FloatArray {
+        var sumSq = 0.0
+        for (v in vec) sumSq += v * v
+        val norm = sqrt(sumSq).toFloat()
+        if (norm <= 1e-6f) return vec
+        return FloatArray(vec.size) { i -> vec[i] / norm }
+    }
+}
+
+/**
+ * Encrypted on-device store for the owner's acoustic voiceprint embeddings (Android Keystore AES-256-GCM).
+ */
+class OwnerVoiceprintStore(
+    context: Context,
+    private val crypto: CryptoEngine,
+) {
+    private val prefs = context.applicationContext.getSharedPreferences("friday_owner_voiceprint_v1", Context.MODE_PRIVATE)
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun loadSamples(): List<OwnerVoiceprintSample> {
+        val encrypted = prefs.getString(KEY_SAMPLES, null) ?: return emptyList()
+        return runCatching {
+            val raw = crypto.decryptString(encrypted)
+            json.decodeFromString<List<OwnerVoiceprintSample>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun addSample(sample: OwnerVoiceprintSample): List<OwnerVoiceprintSample> {
+        val updated = (loadSamples() + sample).takeLast(MAX_SAMPLES)
+        val encoded = crypto.encryptString(json.encodeToString(updated))
+        prefs.edit().putString(KEY_SAMPLES, encoded).apply()
+        return updated
+    }
+
+    fun clearAll() {
+        prefs.edit().remove(KEY_SAMPLES).apply()
+    }
+
+    companion object {
+        private const val KEY_SAMPLES = "encrypted_owner_samples"
+        const val MAX_SAMPLES = 5
+        val ENROLLMENT_PROMPTS = listOf(
+            "Hey FRIDAY, this is my voice. Activate owner voice lock.",
+            "FRIDAY, check my schedule, set a five minute timer, and open world monitor.",
+            "Good evening FRIDAY, verify my voiceprint and keep all other voices out.",
+        )
+    }
+}

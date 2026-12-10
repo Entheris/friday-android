@@ -2,6 +2,7 @@ package com.friday.assistant.core.brain
 
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.AudioClip
 import com.friday.assistant.core.common.DeviceCapabilities
 import com.friday.assistant.core.tools.ToolExecutionResult
 import com.friday.assistant.core.tools.ToolNames
@@ -187,5 +188,47 @@ class FridayBrainAndEnginesTest {
         assertTrue(denied is BrainTurnResult.Completed)
         assertFalse(smsCalled)
         assertTrue((denied as BrainTurnResult.Completed).assistantMessage.content.contains("cancelled", ignoreCase = true))
+    }
+
+    @Test
+    fun `gemini engine attaches owner-verified audio wav inline_data`() = runTest {
+        val server = MockWebServer()
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "candidates": [{
+                    "content": {
+                      "role": "model",
+                      "parts": [{ "text": "Loud and clear, boss." }]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-key" },
+                modelProvider = { "gemini-4-hydrogen" },
+                baseUrl = server.url("/").toString(),
+            )
+            val brain = FridayBrain(ToolRegistry(), geminiEngine = gemini, openAiEngine = OfflineLocalReasoningEngine())
+            val res = brain.handleUserTurn(
+                userPrompt = "Respond to owner voice",
+                history = emptyList(),
+                memoryFacts = emptyList(),
+                settings = AssistantSettings(providerType = AiProviderType.GEMINI),
+                capabilities = DeviceCapabilities.genericFallback(),
+                audioClip = AudioClip(wavBytes = "RIFFtestWAVE".toByteArray(), durationMs = 1200L, ownerScore = 0.91f),
+            )
+            assertTrue(res is BrainTurnResult.Completed)
+            val body = server.takeRequest().body.readUtf8()
+            assertTrue(body.contains("\"mime_type\":\"audio/wav\""))
+            assertTrue((res as BrainTurnResult.Completed).assistantMessage.content.contains("Loud and clear"))
+        } finally {
+            server.shutdown()
+        }
     }
 }
