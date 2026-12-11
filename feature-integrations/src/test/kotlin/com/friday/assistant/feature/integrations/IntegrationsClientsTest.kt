@@ -11,50 +11,267 @@ import org.junit.Test
 class IntegrationsClientsTest {
 
     @Test
-    fun `world monitor client parses rss feed cleanly`() {
+    fun `world monitor client categorizes bacolod negros, philippines, and science feeds`() {
         val rss = """
             <?xml version="1.0" encoding="UTF-8"?>
             <rss version="2.0">
               <channel>
-                <title>Test World Feed</title>
+                <title>Test Feed</title>
                 <item>
-                  <title>Artemis II Mission Advances</title>
-                  <description><![CDATA[<p>Lunar flyby preparations continue cleanly.</p>]]></description>
-                  <link>https://nasa.gov/artemis</link>
+                  <title>Bacolod Infrastructure Update</title>
+                  <description><![CDATA[<p>City drainage upgrades continue smoothly.</p>]]></description>
+                  <link>https://visayandailystar.com/story</link>
                   <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
                 </item>
               </channel>
             </rss>
         """.trimIndent()
         val client = WorldMonitorClient()
-        val items = client.parseFeedXml(rss.toByteArray(), "https://www.nasa.gov/rss/breaking.rss", 5)
-        assertEquals(1, items.size)
-        assertEquals("Artemis II Mission Advances", items.single().title)
-        assertEquals("Space & Science", items.single().category)
-        assertEquals("NASA", items.single().source)
-        assertTrue(items.single().summary.contains("Lunar flyby"))
+
+        val vds = client.parseFeedXml(rss.toByteArray(), "https://visayandailystar.com/feed/", 5)
+        assertEquals(1, vds.size)
+        assertEquals("Bacolod & Negros", vds.single().category)
+        assertEquals("Visayan Daily Star", vds.single().source)
+        assertTrue(vds.single().summary.contains("City drainage"))
+
+        val digicast = client.parseFeedXml(rss.toByteArray(), "https://digicastnegros.com/feed/", 5)
+        assertEquals("Bacolod & Negros", digicast.single().category)
+        assertEquals("Digicast Negros", digicast.single().source)
 
         val phItems = client.parseFeedXml(rss.toByteArray(), "https://data.gmanetwork.com/gno/rss/news/feed.xml", 5)
         assertEquals("Philippines", phItems.single().category)
         assertEquals("GMA News", phItems.single().source)
+
+        val nasa = client.parseFeedXml(rss.toByteArray(), "https://www.nasa.gov/rss/breaking.rss", 5)
+        assertEquals("Space & Science", nasa.single().category)
+        assertEquals("NASA", nasa.single().source)
     }
 
     @Test
-    fun `twitch and valorant clients report honest unconfigured states`() = runTest {
-        val twitch = TwitchClient(clientIdProvider = { null }, accessTokenProvider = { null })
-        val twitchRes = twitch.checkStreamOrTopLive("shroud")
-        assertTrue(twitchRes.isFailure)
-        assertTrue(twitchRes.exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
+    fun `web research client combines live google news ph rss and duckduckgo instant answers`() = runTest {
+        val server = MockWebServer()
+        val gnewsXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <rss version="2.0">
+              <channel>
+                <item>
+                  <title>Bacolod City opens new solar streetlights - Visayan Daily Star</title>
+                  <pubDate>Fri, 11 Dec 2026 08:00:00 GMT</pubDate>
+                  <source>Visayan Daily Star</source>
+                </item>
+              </channel>
+            </rss>
+        """.trimIndent()
+        val ddgJson = """
+            {
+              "Heading": "Bacolod",
+              "AbstractText": "Bacolod is the capital city of Negros Occidental in the Philippines."
+            }
+        """.trimIndent()
 
-        val valClient = ValorantEsportsClient(endpointUrlProvider = { "" }, apiKeyProvider = { null })
-        val valRes = valClient.fetchMatches("Sentinels")
-        assertTrue(valRes.isFailure)
-        assertTrue(valRes.exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(gnewsXml))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(ddgJson))
+        server.start()
+        try {
+            val client = WebResearchClient(
+                wikiBaseUrl = server.url("/wiki").toString(),
+                googleNewsBaseUrl = server.url("/rss/search").toString(),
+                duckDuckGoBaseUrl = server.url("/ddg").toString(),
+            )
+            val result = client.lookupTopicOrUrl("Bacolod City news")
+            assertTrue(result.isSuccess)
+            val text = result.getOrThrow()
+            assertTrue(text.contains("Bacolod City opens new solar streetlights"))
+            assertTrue(text.contains("Visayan Daily Star"))
+            assertTrue(text.contains("Negros Occidental"))
+
+            val req1 = server.takeRequest()
+            assertTrue(req1.path.orEmpty().contains("hl=en-PH&gl=PH"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `open meteo client geocodes city with suffix fallback and parses forecast`() = runTest {
+        val server = MockWebServer()
+        // First geocode for "Bacolod City" returns empty; fallback for "Bacolod" succeeds
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"results":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "results": [{
+                    "name": "Bacolod",
+                    "admin1": "Western Visayas",
+                    "country": "Philippines",
+                    "latitude": 10.6765,
+                    "longitude": 122.9509
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "current": {
+                    "temperature_2m": 29.4,
+                    "apparent_temperature": 33.1,
+                    "relative_humidity_2m": 74,
+                    "weather_code": 2,
+                    "wind_speed_10m": 11.2
+                  },
+                  "daily": {
+                    "temperature_2m_max": [32.0],
+                    "temperature_2m_min": [25.0]
+                  }
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val client = OpenMeteoWeatherClient(
+                geocodingBaseUrl = server.url("/").toString(),
+                forecastBaseUrl = server.url("/").toString(),
+            )
+            val res = client.fetchByCity("Bacolod City")
+            assertTrue(res.isSuccess)
+            val report = res.getOrThrow()
+            assertEquals("Bacolod, Western Visayas, Philippines", report.locationLabel)
+            assertEquals("Partly cloudy", report.condition)
+            assertEquals(74, report.humidityPercent)
+            assertEquals(32.0, report.todayHighC!!, 0.01)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `twitch client handles live streams, channel search fallback, and auto oauth2 exchange on 401`() = runTest {
+        val unconfigured = TwitchClient(clientIdProvider = { null }, accessTokenProvider = { null })
+        assertTrue(unconfigured.checkStreamOrTopLive("shroud").exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
+
+        val server = MockWebServer()
+        // 1. Exact login empty -> triggers /search/channels?live_only=true fallback
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"data":[]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"data":[{"display_name":"TenZ","game_name":"VALORANT","title":"Ranked grind"}]}""",
+            ),
+        )
+        // 2. HTTP 401 when user supplied Client Secret -> auto exchanges via POST /oauth2/token -> retry succeeds!
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"message":"Invalid OAuth token"}"""))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"access_token":"minted-app-tok","expires_in":5000000}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"data":[{"user_name":"Tarik","game_name":"VALORANT","title":"VCT Watchparty","viewer_count":42000}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val client = TwitchClient(
+                clientIdProvider = { "client-123" },
+                accessTokenProvider = { "client-secret-456" },
+                baseUrl = server.url("/helix").toString(),
+                oauthTokenUrl = server.url("/oauth2/token").toString(),
+            )
+            val searchRes = client.checkStreamOrTopLive("tenz")
+            assertTrue(searchRes.isSuccess)
+            assertTrue(searchRes.getOrThrow().contains("TenZ playing VALORANT"))
+
+            val req1 = server.takeRequest()
+            assertEquals("client-123", req1.getHeader("Client-Id"))
+            assertEquals("Bearer client-secret-456", req1.getHeader("Authorization"))
+            val req2 = server.takeRequest()
+            assertTrue(req2.path.orEmpty().contains("/search/channels"))
+            assertTrue(req2.path.orEmpty().contains("live_only=true"))
+
+            val autoRefreshed = client.checkStreamOrTopLive("")
+            assertTrue("Expected auto OAuth2 exchange success: ${autoRefreshed.exceptionOrNull()}", autoRefreshed.isSuccess)
+            assertTrue(autoRefreshed.getOrThrow().contains("Tarik playing VALORANT"))
+
+            server.takeRequest() // 401 streams
+            val oauthReq = server.takeRequest()
+            assertEquals("/oauth2/token", oauthReq.path)
+            assertTrue(oauthReq.body.readUtf8().contains("grant_type=client_credentials"))
+            val retryReq = server.takeRequest()
+            assertEquals("Bearer minted-app-tok", retryReq.getHeader("Authorization"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `valorant client parses henrikdev schedule and falls back to live public vlr feed on 401`() = runTest {
+        val unconfigured = ValorantEsportsClient(
+            endpointUrlProvider = { "" },
+            apiKeyProvider = { null },
+            publicUpcomingFallbackUrl = "",
+            publicResultsFallbackUrl = "",
+        )
+        assertTrue(unconfigured.fetchMatches("Sentinels").exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
 
         assertEquals(
             "https://api.henrikdev.xyz/valorant/v1/esports/schedule",
             ValorantEsportsClient.normalizeEndpointUrl("https://henrikdev.xyz/"),
         )
+
+        val server = MockWebServer()
+        // 1. Custom HenrikDev success
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "status": 200,
+                  "data": [{
+                    "state": "completed",
+                    "league": { "name": "VCT Pacific" },
+                    "match": {
+                      "teams": [
+                        { "name": "Paper Rex", "game_wins": 2 },
+                        { "name": "DRX", "game_wins": 1 }
+                      ]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        // 2. Custom HenrikDev returns 401 -> falls back cleanly to public VLR upcoming + results!
+        server.enqueue(MockResponse().setResponseCode(401).setBody("""{"errors":[{"message":"Invalid API key"}]}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"data":{"segments":[{"team1":"FNATIC","team2":"G2 Esports","match_event":"Red Bull Home Ground","time_until_match":"20m"}]}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"data":{"segments":[{"team1":"Paper Rex","team2":"Gen.G","score1":"2","score2":"1","tournament_name":"VCT Pacific"}]}}""",
+            ),
+        )
+        server.start()
+        try {
+            val client = ValorantEsportsClient(
+                endpointUrlProvider = { server.url("/valorant/v1/esports/schedule").toString() },
+                apiKeyProvider = { "HDEV-test-key" },
+                publicUpcomingFallbackUrl = server.url("/vlr/upcoming").toString(),
+                publicResultsFallbackUrl = server.url("/vlr/results").toString(),
+            )
+            val ok = client.fetchMatches("Paper Rex")
+            assertTrue(ok.isSuccess)
+            assertTrue(ok.getOrThrow().contains("Paper Rex 2 - 1 DRX | VCT Pacific | completed"))
+
+            val fallback = client.fetchMatches("")
+            assertTrue("Expected VLR fallback success: ${fallback.exceptionOrNull()}", fallback.isSuccess)
+            val text = fallback.getOrThrow()
+            assertTrue(text.contains("FNATIC vs G2 Esports"))
+            assertTrue(text.contains("Paper Rex 2 - 1 Gen.G"))
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test

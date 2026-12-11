@@ -21,10 +21,11 @@ class SettingsStore(context: Context) {
         } else {
             decoded.defaultCity
         }
-        val migratedFeeds = if (decoded.customRssFeeds == AssistantSettings.LEGACY_V1_GLOBAL_FEEDS && !prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false)) {
-            AssistantSettings.DEFAULT_PH_FOCUSED_FEEDS
-        } else {
-            decoded.customRssFeeds
+        val migratedFeeds = when {
+            !prefs.getBoolean(KEY_BACOLOD_FEEDS_APPLIED, false) &&
+                (decoded.customRssFeeds == AssistantSettings.LEGACY_V1_GLOBAL_FEEDS ||
+                    decoded.customRssFeeds == AssistantSettings.PREVIOUS_PH_FEEDS_V1) -> AssistantSettings.DEFAULT_PH_FOCUSED_FEEDS
+            else -> decoded.customRssFeeds
         }
         // Repair legacy overloaded default model or partial URL values once without losing user keys/preferences
         val repairedModel = if (decoded.geminiModel == "gemini-4-hydrogen" && !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false)) {
@@ -43,10 +44,14 @@ class SettingsStore(context: Context) {
             geminiModel = repairedModel,
             openAiBaseUrl = repairedOpenAiUrl,
         )
-        if (!prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false) || !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false)) {
+        if (!prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false) ||
+            !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false) ||
+            !prefs.getBoolean(KEY_BACOLOD_FEEDS_APPLIED, false)
+        ) {
             prefs.edit()
                 .putBoolean(KEY_PH_DEFAULTS_APPLIED, true)
                 .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
+                .putBoolean(KEY_BACOLOD_FEEDS_APPLIED, true)
                 .apply()
             save(result)
         }
@@ -58,6 +63,7 @@ class SettingsStore(context: Context) {
             .putString(KEY_SETTINGS, json.encodeToString(settings))
             .putBoolean(KEY_PH_DEFAULTS_APPLIED, true)
             .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
+            .putBoolean(KEY_BACOLOD_FEEDS_APPLIED, true)
             .apply()
     }
 
@@ -65,5 +71,6 @@ class SettingsStore(context: Context) {
         private const val KEY_SETTINGS = "assistant_settings_json"
         private const val KEY_PH_DEFAULTS_APPLIED = "ph_defaults_migrated_v1"
         private const val KEY_FLASH_DEFAULT_APPLIED = "flash_default_migrated_v1"
+        private const val KEY_BACOLOD_FEEDS_APPLIED = "bacolod_local_feeds_migrated_v1"
     }
 }

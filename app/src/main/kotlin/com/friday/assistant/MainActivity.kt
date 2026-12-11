@@ -111,6 +111,7 @@ class MainActivity : ComponentActivity() {
                             onStopScreenShare = viewModel::stopScreenSharing,
                             onRequestCamera = { startCameraSnapshotFlow() },
                             onClearVisualFrame = viewModel::clearVisualFrame,
+                            onNewChat = viewModel::startFreshConversation,
                             onOpenTab = viewModel::selectTab,
                             onConfirmDecision = viewModel::resolveConfirmation,
                             onDismissBanner = viewModel::dismissBanner,

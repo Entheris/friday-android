@@ -13,8 +13,8 @@ android {
         applicationId = "com.friday.assistant"
         minSdk = 26
         targetSdk = 36
-        versionCode = 122
-        versionName = "1.2.2-alpha.1"
+        versionCode = 130
+        versionName = "1.3.0-alpha.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

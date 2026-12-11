@@ -15,68 +15,119 @@ import okhttp3.Request
 
 /**
  * Opt-in Valorant Esports adapter.
- * Connects to a user-configured esports JSON endpoint (with native normalization & parsing for HenrikDev API,
- * PandaScore, or custom VLR JSON mirrors) using an optional encrypted API key from SecretVault.
+ * Connects to the user's configured esports JSON endpoint first (HenrikDev API, PandaScore, or custom VLR mirrors)
+ * and gracefully falls back to the open live VLR esports schedule/results feed if no custom API key is configured.
  * Never fabricates live scores or schedules.
  */
 class ValorantEsportsClient(
     private val endpointUrlProvider: () -> String,
     private val apiKeyProvider: () -> String?,
+    private val publicUpcomingFallbackUrl: String = DEFAULT_PUBLIC_UPCOMING_URL,
+    private val publicResultsFallbackUrl: String = DEFAULT_PUBLIC_RESULTS_URL,
     private val httpClient: OkHttpClient = defaultIntegrationHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun fetchMatches(teamFilter: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val rawUrl = endpointUrlProvider().trim()
-        if (rawUrl.isEmpty()) {
+        val apiKey = apiKeyProvider()?.trim().orEmpty()
+
+        // 1. Try user-configured endpoint first when present (and has a key if HenrikDev requires one)
+        if (rawUrl.isNotEmpty()) {
+            val url = normalizeEndpointUrl(rawUrl)
+            if (!url.startsWith("https://") && !url.startsWith("http://")) {
+                return@withContext Result.failure(IllegalArgumentException("Valorant endpoint must start with http:// or https://"))
+            }
+            val customResult = fetchSingleEndpoint(url, apiKey, teamFilter)
+            if (customResult.isSuccess) {
+                return@withContext customResult
+            }
+            // If no public fallback is configured (e.g. unit test checking custom error), surface exact custom error
+            if (publicUpcomingFallbackUrl.isBlank()) {
+                return@withContext customResult
+            }
+        }
+
+        // 2. Open live VLR esports fallback (upcoming + recent results, zero API key needed)
+        if (publicUpcomingFallbackUrl.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Valorant esports feed URL is not configured yet. Add your esports API endpoint (e.g., https://api.henrikdev.xyz/valorant/v1/esports/schedule) and API key in Settings -> Voice & AI.",
+                    "Valorant esports feed URL is not configured yet. Add your esports API endpoint in Settings -> Voice & AI.",
                 ),
             )
         }
-        val url = normalizeEndpointUrl(rawUrl)
-        if (!url.startsWith("https://") && !url.startsWith("http://")) {
-            return@withContext Result.failure(IllegalArgumentException("Valorant endpoint must start with http:// or https://"))
-        }
 
-        runCatching {
-            val reqBuilder = Request.Builder()
-                .url(url)
-                .header("Accept", "application/json")
-                .get()
-            val apiKey = apiKeyProvider()?.trim().orEmpty()
-            if (apiKey.isNotEmpty()) {
-                if (url.contains("henrikdev.xyz", ignoreCase = true)) {
-                    // HenrikDev expects raw `Authorization: <api_key>`
-                    reqBuilder.header("Authorization", apiKey)
-                } else {
-                    reqBuilder.header("Authorization", "Bearer $apiKey")
+        val sections = mutableListOf<String>()
+        fetchSingleEndpoint(publicUpcomingFallbackUrl, "", teamFilter).getOrNull()?.let {
+            if (!it.contains("no Valorant matches", ignoreCase = true)) {
+                sections.add("Upcoming Valorant Matches:\n$it")
+            }
+        }
+        if (publicResultsFallbackUrl.isNotBlank()) {
+            fetchSingleEndpoint(publicResultsFallbackUrl, "", teamFilter).getOrNull()?.let {
+                if (!it.contains("no Valorant matches", ignoreCase = true)) {
+                    sections.add("Recent Valorant Results:\n$it")
                 }
             }
+        }
 
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("Valorant esports endpoint returned HTTP ${resp.code}.")
-                }
-                val parsed = json.parseToJsonElement(body)
-                val matchArray = extractMatchArray(parsed)
-                if (matchArray.isEmpty()) {
-                    return@use "Endpoint responded cleanly, but no Valorant matches were listed."
-                }
-                val filter = teamFilter.trim().lowercase()
-                val lines = matchArray.mapNotNull { el ->
-                    val obj = el as? JsonObject ?: return@mapNotNull null
-                    val summary = summarizeMatchObject(obj)
-                    if (filter.isEmpty() || summary.lowercase().contains(filter)) summary else null
-                }.take(8)
+        if (sections.isEmpty()) {
+            Result.failure(
+                IllegalStateException(
+                    if (teamFilter.isNotBlank()) {
+                        "No live or recent Valorant matches found matching '$teamFilter'."
+                    } else {
+                        "Could not retrieve live Valorant matches right now."
+                    },
+                ),
+            )
+        } else {
+            Result.success(sections.joinToString("\n\n"))
+        }
+    }
 
-                if (lines.isEmpty()) {
-                    "No Valorant matches matched '$teamFilter'."
-                } else {
-                    "Valorant Esports matches:\n" + lines.joinToString("\n") { "- $it" }
-                }
+    private fun fetchSingleEndpoint(url: String, apiKey: String, teamFilter: String): Result<String> = runCatching {
+        val reqBuilder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.3")
+            .get()
+        if (apiKey.isNotEmpty()) {
+            if (url.contains("henrikdev.xyz", ignoreCase = true)) {
+                reqBuilder.header("Authorization", apiKey)
+            } else {
+                reqBuilder.header("Authorization", "Bearer $apiKey")
+            }
+        }
+
+        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            val body = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                val detail = runCatching {
+                    val root = json.parseToJsonElement(body).jsonObject
+                    root["errors"]?.jsonArray?.firstOrNull()?.jsonObject?.get("message")?.jsonPrimitive?.contentOrNull
+                        ?: root["message"]?.jsonPrimitive?.contentOrNull
+                }.getOrNull()
+                throw IllegalStateException(
+                    "Valorant esports endpoint returned HTTP ${resp.code}${if (!detail.isNullOrBlank()) ": $detail" else "."}",
+                )
+            }
+            val parsed = json.parseToJsonElement(body)
+            val matchArray = extractMatchArray(parsed)
+            if (matchArray.isEmpty()) {
+                return@use "Endpoint responded cleanly, but no Valorant matches were listed."
+            }
+            val filter = teamFilter.trim().lowercase()
+            val lines = matchArray.mapNotNull { el ->
+                val obj = el as? JsonObject ?: return@mapNotNull null
+                val summary = summarizeMatchObject(obj)
+                if (filter.isEmpty() || summary.lowercase().contains(filter)) summary else null
+            }.take(6)
+
+            if (lines.isEmpty()) {
+                "No Valorant matches matched '$teamFilter'."
+            } else {
+                lines.joinToString("\n") { "- $it" }
             }
         }
     }
@@ -138,6 +189,9 @@ class ValorantEsportsClient(
     }
 
     companion object {
+        const val DEFAULT_PUBLIC_UPCOMING_URL = "https://vlrggapi.vercel.app/match?q=upcoming"
+        const val DEFAULT_PUBLIC_RESULTS_URL = "https://vlrggapi.vercel.app/match?q=results"
+
         fun normalizeEndpointUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')
             return if (trimmed.equals("https://henrikdev.xyz", ignoreCase = true) ||

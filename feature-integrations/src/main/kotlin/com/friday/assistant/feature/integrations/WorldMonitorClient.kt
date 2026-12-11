@@ -1,11 +1,15 @@
 package com.friday.assistant.feature.integrations
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
+import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
 
 data class WorldHeadline(
@@ -48,27 +52,37 @@ data class WorldMonitorSnapshot(
  * Fetches open RSS/Atom feeds with secure XML parsing (XXE disabled) and requires no API keys.
  */
 class WorldMonitorClient(
-    private val httpClient: OkHttpClient = defaultIntegrationHttpClient(),
+    private val httpClient: OkHttpClient = defaultIntegrationHttpClient().newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .build(),
 ) {
 
     suspend fun fetchSnapshot(feedUrls: List<String>, maxPerFeed: Int = 4): WorldMonitorSnapshot =
         withContext(Dispatchers.IO) {
+            val validUrls = feedUrls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }
+            val perFeedResults = coroutineScope {
+                validUrls.map { url ->
+                    async(Dispatchers.IO) {
+                        url to runCatching {
+                            val req = Request.Builder()
+                                .url(url)
+                                .header("User-Agent", "FRIDAY-Android-Assistant/1.3")
+                                .get()
+                                .build()
+                            httpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+                                val xml = resp.body?.bytes() ?: ByteArray(0)
+                                parseFeedXml(xml, url, maxPerFeed)
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+
             val allHeadlines = mutableListOf<WorldHeadline>()
             val failures = mutableListOf<String>()
-
-            for (url in feedUrls.map { it.trim() }.filter { it.startsWith("http://") || it.startsWith("https://") }) {
-                val res = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "FRIDAY-Android-Assistant/1.0")
-                        .get()
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-                        val xml = resp.body?.bytes() ?: ByteArray(0)
-                        parseFeedXml(xml, url, maxPerFeed)
-                    }
-                }
+            perFeedResults.forEach { (url, res) ->
                 res.onSuccess { allHeadlines.addAll(it) }
                     .onFailure { failures.add("$url (${it.message ?: "error"})") }
             }
@@ -136,6 +150,8 @@ class WorldMonitorClient(
     private fun inferSourceLabel(url: String): String {
         val l = url.lowercase()
         return when {
+            l.contains("visayandailystar") -> "Visayan Daily Star"
+            l.contains("digicastnegros") -> "Digicast Negros"
             l.contains("gmanetwork") -> "GMA News"
             l.contains("inquirer.net") -> "Inquirer"
             l.contains("rappler.com") -> "Rappler"
@@ -153,6 +169,7 @@ class WorldMonitorClient(
     private fun inferCategory(url: String): String {
         val l = url.lowercase()
         return when {
+            l.contains("visayandailystar") || l.contains("digicastnegros") -> "Bacolod & Negros"
             l.contains("gmanetwork") ||
                 l.contains("inquirer.net") ||
                 l.contains("rappler.com") ||

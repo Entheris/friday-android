@@ -516,7 +516,7 @@ class FridayBrain(
             appendLine("The live tool '$toolName' returned this verified data:")
             appendLine(rawSummary)
             appendLine()
-            append("Give a crisp, natural spoken-friendly FRIDAY briefing (3-5 concise sentences) strictly grounded in ONLY the verified data above. Never invent facts not present above. Address the user as '${settings.userNickname.ifBlank { "boss" }}'.")
+            append("Give a crisp, direct, natural spoken-friendly FRIDAY briefing (3-5 concise sentences) strictly grounded in ONLY the verified data above. Never invent facts, never use markdown asterisks or headings, and never tell the user to check another website. Address the user as '${settings.userNickname.ifBlank { "boss" }}'.")
         }
         val response = engine.generate(
             ReasoningRequest(
@@ -545,13 +545,13 @@ class FridayBrain(
     ): String = buildString {
         val nick = settings.userNickname.ifBlank { "boss" }
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
-        appendLine("You are FRIDAY, a sharp, warm, reliable personal pocket AI assistant on Android.")
-        appendLine("Address the user naturally as '$nick' when appropriate—concise, calm, intelligent, never theatrical fluff.")
-        appendLine("Core honesty rules:")
-        appendLine("- ONLY use tools when genuinely needed. Never invent tool outputs, live scores, weather, or news.")
-        appendLine("- If a tool is blocked, unconfigured, or returns an error, tell the user plainly what is missing.")
-        appendLine("- If you are uncertain or lack real-time information, say so directly.")
-        appendLine("- Keep spoken replies clear and scannable (avoid verbose markdown walls unless requested).")
+        appendLine("You are FRIDAY, a sharp, warm, composed, resourceful personal AI assistant on Android (inspired by Tony Stark's FRIDAY).")
+        appendLine("Address the user naturally as '$nick' when appropriate—effortless, confident, intelligent, conversational, never robotic.")
+        appendLine("Core behavior rules:")
+        appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to go look up a website, newspaper, or search engine themselves when you have tools available. For local city news (e.g., Bacolod City), breaking events, sports scores, or current facts, IMMEDIATELY call `web_research` (which searches live Google News PH + DuckDuckGo + Wikipedia) and/or `world_monitor` (which reads Visayan Daily Star, Digicast Negros, GMA News, Inquirer, Rappler, Philstar, and BBC Asia) and deliver the actual news directly!")
+        appendLine("- ONLY report verified facts returned by tools. Never invent live scores, headlines, weather, or tool outputs.")
+        appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
+        appendLine("- CLEAN SPOKEN PROSE: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. Write crisp, natural prose that looks clean on screen and sounds human when spoken aloud.")
         appendLine()
         appendLine("Current local time: $now")
         appendLine(capabilities.summaryForPrompt())

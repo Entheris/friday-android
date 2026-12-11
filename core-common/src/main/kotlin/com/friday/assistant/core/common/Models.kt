@@ -120,6 +120,13 @@ data class VisualFrame(
 }
 
 @Serializable
+enum class VoiceEngineMode(val label: String) {
+    GEMINI_NEURAL("Neural (Gemini)"),
+    OPENAI_NEURAL("Neural (OpenAI)"),
+    SYSTEM_OFFLINE("Device TTS"),
+}
+
+@Serializable
 enum class VoiceLockStrictness(val threshold: Float, val label: String) {
     RELAXED(0.72f, "Relaxed (0.72)"),
     BALANCED(0.80f, "Balanced (0.80)"),
@@ -158,8 +165,11 @@ data class AssistantSettings(
     val openAiModel: String = "gpt-4o-mini",
     val voiceEnabled: Boolean = true,
     val autoSpeakReplies: Boolean = true,
-    val ttsSpeechRate: Float = 1.04f,
-    val ttsPitch: Float = 1.02f,
+    val voiceEngineMode: VoiceEngineMode = VoiceEngineMode.GEMINI_NEURAL,
+    val neuralVoiceName: String = "Aoede",
+    val openAiVoiceName: String = "nova",
+    val ttsSpeechRate: Float = 1.02f,
+    val ttsPitch: Float = 1.0f,
     val ttsVoiceName: String = "",
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "hey friday",
@@ -189,6 +199,16 @@ data class AssistantSettings(
 
     companion object {
         val DEFAULT_PH_FOCUSED_FEEDS = listOf(
+            "https://visayandailystar.com/feed/",
+            "https://digicastnegros.com/feed/",
+            "https://data.gmanetwork.com/gno/rss/news/feed.xml",
+            "https://newsinfo.inquirer.net/feed",
+            "https://www.rappler.com/feed/",
+            "https://www.philstar.com/rss/headlines",
+            "https://feeds.bbci.co.uk/news/world/asia/rss.xml",
+        )
+
+        val PREVIOUS_PH_FEEDS_V1 = listOf(
             "https://data.gmanetwork.com/gno/rss/news/feed.xml",
             "https://newsinfo.inquirer.net/feed",
             "https://www.rappler.com/feed/",

@@ -90,6 +90,7 @@ data class FridayUiState(
     val hasTwitchCreds: Boolean = false,
     val hasValorantKey: Boolean = false,
     val bannerMessage: String? = null,
+    val activeVoiceStatus: String = "",
 )
 
 class FridayViewModel(application: Application) : AndroidViewModel(application) {
@@ -184,6 +185,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             container.voiceController.ttsAvailable.collect {
                 refreshCapabilities()
+            }
+        }
+
+        viewModelScope.launch {
+            container.voiceController.activeVoiceStatus.collect { status ->
+                _uiState.update { it.copy(activeVoiceStatus = status) }
             }
         }
 
@@ -391,6 +398,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 container.eventStore.appendMessage(turnResult.assistantMessage)
                 val updatedFacts = container.eventStore.listFacts()
                 val updatedNotes = container.eventStore.listNotes()
+                val wantsBriefingScreen = turnResult.uiAction == FridayAppContainer.UI_ACTION_OPEN_WORLD_MONITOR &&
+                    _uiState.value.messages.lastOrNull { it.role == MessageRole.USER }?.content?.lowercase().orEmpty().let { q ->
+                        q.contains("open world monitor") || q.contains("show world monitor") || q.contains("open briefing")
+                    }
                 _uiState.update {
                     it.copy(
                         assistantState = if (turnResult.assistantMessage.isError) AssistantState.ERROR else AssistantState.IDLE,
@@ -398,7 +409,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         memoryFacts = updatedFacts,
                         notes = updatedNotes,
                         liveCaption = turnResult.assistantMessage.content,
-                        selectedTab = if (turnResult.uiAction == FridayAppContainer.UI_ACTION_OPEN_WORLD_MONITOR) {
+                        selectedTab = if (wantsBriefingScreen) {
                             FridayTab.WORLD_MONITOR
                         } else {
                             it.selectedTab
@@ -412,8 +423,27 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun maybeSpeak(text: String) {
         val s = container.settingsFlow.value
-        if (s.voiceEnabled && s.autoSpeakReplies && container.voiceController.ttsAvailable.value) {
-            container.voiceController.speak(text)
+        if (s.voiceEnabled && s.autoSpeakReplies) {
+            container.voiceController.speak(
+                rawText = text,
+                mode = s.voiceEngineMode,
+                geminiVoice = s.neuralVoiceName,
+                openAiVoice = s.openAiVoiceName,
+            )
+        }
+    }
+
+    fun startFreshConversation() {
+        container.voiceController.stopSpeaking()
+        viewModelScope.launch {
+            container.eventStore.clearMessages()
+            _uiState.update {
+                it.copy(
+                    messages = emptyList(),
+                    assistantState = AssistantState.IDLE,
+                    liveCaption = container.brain.buildGreeting(container.settingsFlow.value),
+                )
+            }
         }
     }
 
@@ -947,8 +977,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun testVoiceSample() {
-        val nick = container.settingsFlow.value.userNickname.ifBlank { "boss" }
-        container.voiceController.speak("Greetings, $nick. FRIDAY voice synthesis is online and ready.")
+        val s = container.settingsFlow.value
+        val nick = s.userNickname.ifBlank { "boss" }
+        container.voiceController.speak(
+            rawText = "Greetings, $nick. FRIDAY neural voice systems are online and ready whenever you need me.",
+            mode = s.voiceEngineMode,
+            geminiVoice = s.neuralVoiceName,
+            openAiVoice = s.openAiVoiceName,
+        )
     }
 
     fun exportDiagnosticText(): String = container.diagnostics.exportReport(_uiState.value.capabilities)

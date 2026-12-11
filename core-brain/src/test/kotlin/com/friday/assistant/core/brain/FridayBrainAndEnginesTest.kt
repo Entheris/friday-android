@@ -354,4 +354,81 @@ class FridayBrainAndEnginesTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `openai compatible engine executes tool loop, normalizes base url, and retries without tools on 400`() = runTest {
+        assertEquals("https://api.openai.com/v1", OpenAiCompatibleReasoningEngine.normalizeBaseUrl("https://api.openai.com/"))
+        assertEquals("https://openrouter.ai/api/v1", OpenAiCompatibleReasoningEngine.normalizeBaseUrl("https://openrouter.ai/api"))
+
+        val server = MockWebServer()
+        // Round 1: tool call request
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "choices": [{
+                    "message": {
+                      "role": "assistant",
+                      "content": null,
+                      "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "device_status", "arguments": "{}" }
+                      }]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        // Round 2: final answer
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"All systems green, boss."}}]}""",
+            ),
+        )
+        // Turn 2: model rejects tools with 400 -> automatic fallback without tools
+        server.enqueue(
+            MockResponse().setResponseCode(400).setBody(
+                """{"error":{"message":"This model does not support tools"}}""",
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"choices":[{"message":{"role":"assistant","content":"Plain chat fallback succeeded."}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val registry = ToolRegistry()
+            registry.register(
+                ToolSpec(
+                    name = ToolNames.DEVICE_STATUS,
+                    displayName = "Device Status",
+                    description = "Returns status",
+                    category = "Device",
+                    riskLevel = ToolRiskLevel.READ_ONLY,
+                ),
+            ) { ToolExecutionResult.Success("Battery 95%") }
+
+            val openAi = OpenAiCompatibleReasoningEngine(
+                apiKeyProvider = { "sk-compat" },
+                baseUrlProvider = { server.url("/v1").toString() },
+                modelProvider = { "gpt-4o-mini" },
+            )
+            val brain = FridayBrain(registry, geminiEngine = OfflineLocalReasoningEngine(), openAiEngine = openAi)
+            val settings = AssistantSettings(providerType = AiProviderType.OPENAI_COMPATIBLE)
+
+            val res1 = brain.handleUserTurn("Check system status", emptyList(), emptyList(), settings, DeviceCapabilities.genericFallback())
+            assertTrue(res1 is BrainTurnResult.Completed)
+            assertEquals("All systems green, boss.", (res1 as BrainTurnResult.Completed).assistantMessage.content)
+            assertEquals(1, res1.assistantMessage.toolTrace.size)
+
+            val res2 = brain.handleUserTurn("Say hello", emptyList(), emptyList(), settings, DeviceCapabilities.genericFallback())
+            assertTrue(res2 is BrainTurnResult.Completed)
+            assertEquals("Plain chat fallback succeeded.", (res2 as BrainTurnResult.Completed).assistantMessage.content)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

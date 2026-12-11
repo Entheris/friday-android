@@ -2,6 +2,9 @@ package com.friday.assistant.core.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,10 +15,12 @@ import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.speech.tts.Voice
 import com.friday.assistant.core.common.DiagnosticStore
+import com.friday.assistant.core.common.VoiceEngineMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +30,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class TtsVoiceOption(
     val name: String,
@@ -34,20 +40,28 @@ data class TtsVoiceOption(
 )
 
 /**
- * Capability-aware Android SpeechRecognizer + TextToSpeech controller.
- * Works across Android 8.0+ without hard-requiring Google Play Services; degrades gracefully when STT or TTS is absent.
+ * Capability-aware Voice Engine combining:
+ * - Studio-quality Neural TTS (Gemini Native Speech / OpenAI Neural TTS) played via Android AudioTrack
+ *   with live PCM RMS amplitude driving FRIDAY's visualizer
+ * - Seamless offline fallback to high-quality Android TextToSpeech
+ * - Capability-checked SpeechRecognizer with instant barge-in
  */
 class VoiceController(
     private val context: Context,
     private val diagnostics: DiagnosticStore,
+    private val neuralSynthesizer: NeuralVoiceSynthesizer? = null,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechPulseJob: Job? = null
+    private var neuralPlaybackJob: Job? = null
+
+    @Volatile
+    private var activeAudioTrack: AudioTrack? = null
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -67,10 +81,13 @@ class VoiceController(
     private val _ttsAvailable = MutableStateFlow(false)
     val ttsAvailable: StateFlow<Boolean> = _ttsAvailable.asStateFlow()
 
+    private val _activeVoiceStatus = MutableStateFlow("")
+    val activeVoiceStatus: StateFlow<String> = _activeVoiceStatus.asStateFlow()
+
     val isSpeechRecognitionAvailable: Boolean
         get() = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
 
-    fun initializeTts(preferredVoiceName: String = "", speechRate: Float = 1.04f, pitch: Float = 1.02f) {
+    fun initializeTts(preferredVoiceName: String = "", speechRate: Float = 1.02f, pitch: Float = 1.0f) {
         if (tts != null) return
         runCatching {
             tts = TextToSpeech(context.applicationContext) { status ->
@@ -96,22 +113,22 @@ class VoiceController(
                             }
 
                             override fun onError(utteranceId: String?, errorCode: Int) {
-                                diagnostics.warn("VoiceController", "TTS utterance error code=$errorCode")
+                                diagnostics.warn("VoiceController", "System TTS utterance error code=$errorCode")
                                 stopSpeakingPulse()
                             }
                         },
                     )
-                    diagnostics.info("VoiceController", "TTS ready (${_availableVoices.value.size} voices detected)")
+                    diagnostics.info("VoiceController", "System TTS ready (${_availableVoices.value.size} voices detected)")
                 } else {
                     ttsReady = false
                     _ttsAvailable.value = false
-                    diagnostics.warn("VoiceController", "TTS unavailable on device (status=$status); captions-only fallback active.")
+                    diagnostics.warn("VoiceController", "System TTS unavailable (status=$status); neural/captions mode active.")
                 }
             }
         }.onFailure { err ->
             ttsReady = false
             _ttsAvailable.value = false
-            diagnostics.error("VoiceController", "TTS init failed: ${err.message}")
+            diagnostics.error("VoiceController", "System TTS init failed: ${err.message}")
         }
     }
 
@@ -120,13 +137,16 @@ class VoiceController(
         val voices = runCatching { engine.voices.orEmpty() }.getOrDefault(emptySet())
         val options = voices
             .filter { it.locale?.language?.equals("en", ignoreCase = true) == true }
-            .sortedWith(compareBy<Voice>({ !it.locale.toLanguageTag().startsWith("en-IE") && !it.locale.toLanguageTag().startsWith("en-GB") }, { it.isNetworkConnectionRequired }, { it.name }))
+            .sortedWith(
+                compareByDescending<Voice> { scoreSystemVoice(it) }
+                    .thenBy { it.name },
+            )
             .map { v ->
                 TtsVoiceOption(
                     name = v.name,
                     localeTag = v.locale.toLanguageTag(),
                     isNetwork = v.isNetworkConnectionRequired,
-                    label = "${v.locale.displayName} • ${v.name.takeLast(18)}${if (v.isNetworkConnectionRequired) " (cloud)" else " (local)"}",
+                    label = "${v.locale.displayName} • ${v.name.takeLast(18)}${if (v.isNetworkConnectionRequired) " (HD)" else " (offline)"}",
                 )
             }
         _availableVoices.value = options
@@ -141,7 +161,8 @@ class VoiceController(
 
         val chosen = when {
             preferredVoiceName.isNotBlank() -> voices.firstOrNull { it.name == preferredVoiceName }
-            else -> pickDefaultFridayFemaleVoice(voices)
+            else -> voices.filter { it.locale?.language?.equals("en", ignoreCase = true) == true }
+                .maxByOrNull { scoreSystemVoice(it) }
         }
         if (chosen != null) {
             engine.voice = chosen
@@ -150,37 +171,198 @@ class VoiceController(
         }
     }
 
-    private fun pickDefaultFridayFemaleVoice(voices: Set<Voice>): Voice? {
-        val english = voices.filter { it.locale?.language?.equals("en", ignoreCase = true) == true }
-        if (english.isEmpty()) return null
-        val femaleHints = listOf("female", "sfg", "sfb", "iob", "gba", "gbb", "tpf", "iol", "samantha", "karen", "moira", "fiona", "victoria")
-        // Prefer en-IE (classic FRIDAY Irish cadence) or en-GB / en-US female local voices if installed
-        return english
-            .sortedByDescending { v ->
-                var score = 0
-                val lower = v.name.lowercase()
-                val tag = v.locale.toLanguageTag().lowercase()
-                if (tag.startsWith("en-ie")) score += 40
-                if (tag.startsWith("en-gb")) score += 25
-                if (tag.startsWith("en-us")) score += 20
-                if (femaleHints.any { lower.contains(it) }) score += 30
-                if (!v.isNetworkConnectionRequired) score += 15
-                if (v.quality >= Voice.QUALITY_HIGH) score += 10
-                score
-            }
-            .firstOrNull()
+    private fun scoreSystemVoice(v: Voice): Int {
+        var score = 0
+        val lower = v.name.lowercase()
+        val tag = v.locale.toLanguageTag().lowercase()
+        val femaleHints = listOf("female", "sfg", "sfb", "iob", "gba", "gbb", "tpf", "iol", "samantha", "karen", "moira", "fiona", "victoria", "neural")
+        if (tag.startsWith("en-ie")) score += 45
+        if (tag.startsWith("en-gb")) score += 35
+        if (tag.startsWith("en-us")) score += 25
+        if (femaleHints.any { lower.contains(it) }) score += 30
+        if (v.quality >= Voice.QUALITY_VERY_HIGH) score += 35
+        else if (v.quality >= Voice.QUALITY_HIGH) score += 20
+        if (lower.contains("network") || lower.contains("neural") || lower.contains("hd")) score += 18
+        return score
     }
 
-    fun speak(rawText: String) {
-        val engine = tts ?: return
-        if (!ttsReady) return
+    /**
+     * Speaks using the preferred engine (Gemini Neural -> OpenAI Neural -> System TTS fallback).
+     */
+    fun speak(
+        rawText: String,
+        mode: VoiceEngineMode = VoiceEngineMode.GEMINI_NEURAL,
+        geminiVoice: String = "Aoede",
+        openAiVoice: String = "nova",
+    ) {
         val clean = sanitizeForSpeech(rawText)
         if (clean.isBlank()) return
+
+        stopSpeaking()
+
+        if (mode == VoiceEngineMode.SYSTEM_OFFLINE || neuralSynthesizer == null) {
+            speakWithSystemTts(clean)
+            return
+        }
+
+        neuralPlaybackJob = scope.launch {
+            val (firstChunk, remainingChunk) = splitForFastStart(clean)
+
+            suspend fun synth(segment: String): Result<SynthesizedAudio> = when (mode) {
+                VoiceEngineMode.GEMINI_NEURAL -> neuralSynthesizer.synthesizeWithGemini(segment, geminiVoice)
+                VoiceEngineMode.OPENAI_NEURAL -> neuralSynthesizer.synthesizeWithOpenAi(segment, openAiVoice)
+                VoiceEngineMode.SYSTEM_OFFLINE -> Result.failure(IllegalStateException("Offline mode"))
+            }
+
+            val firstResult = synth(firstChunk)
+            if (firstResult.isFailure) {
+                val err = firstResult.exceptionOrNull()
+                diagnostics.warn("VoiceController", "Neural TTS fallback to device TTS: ${err?.message}")
+                _activeVoiceStatus.value = "Fallback to device TTS (${err?.message?.take(60)})"
+                if (isActive) {
+                    speakWithSystemTts(clean)
+                }
+                return@launch
+            }
+
+            val firstAudio = firstResult.getOrThrow()
+            _activeVoiceStatus.value = "Neural voice (${firstAudio.engineLabel})"
+
+            // Prefetch remaining paragraph in parallel while the opening sentences play aloud!
+            val nextDeferred = if (remainingChunk.isNotBlank() && isActive) {
+                async { synth(remainingChunk) }
+            } else {
+                null
+            }
+
+            playPcmWithLiveAmplitude(firstAudio, keepSpeakingState = nextDeferred != null)
+
+            if (nextDeferred != null && isActive) {
+                val secondResult = nextDeferred.await()
+                secondResult.fold(
+                    onSuccess = { nextAudio ->
+                        if (isActive) {
+                            playPcmWithLiveAmplitude(nextAudio, keepSpeakingState = false)
+                        }
+                    },
+                    onFailure = { err ->
+                        diagnostics.warn("VoiceController", "Neural TTS chunk 2 skipped: ${err.message}")
+                        _isSpeaking.value = false
+                        _amplitude.value = 0f
+                    },
+                )
+            }
+        }
+    }
+
+    private fun playPcmWithLiveAmplitude(audio: SynthesizedAudio, keepSpeakingState: Boolean = false) {
+        val pcm = audio.pcm16Bytes
+        if (pcm.size < 4) return
+
+        val minBuf = AudioTrack.getMinBufferSize(
+            audio.sampleRateHz,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        ).coerceAtLeast(4096)
+
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build(),
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(audio.sampleRateHz)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build(),
+            )
+            .setBufferSizeInBytes(minBuf * 2)
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+
+        activeAudioTrack = track
+        _isSpeaking.value = true
+
+        try {
+            track.play()
+            // Stream in ~40ms chunks so the visualizer dances live to EVERY syllable & pause!
+            val bytesPerChunk = ((audio.sampleRateHz * 2) / 25).coerceAtLeast(1024) and -2
+            var offset = 0
+            while (offset < pcm.size && activeAudioTrack === track) {
+                val len = minOf(bytesPerChunk, pcm.size - offset)
+                val written = track.write(pcm, offset, len)
+                if (written <= 0) break
+
+                // Compute real RMS amplitude of the chunk we just sent to the speaker
+                var sumSq = 0.0
+                var i = offset
+                val end = offset + written - 1
+                var samples = 0
+                while (i < end) {
+                    val lo = pcm[i].toInt() and 0xFF
+                    val hi = pcm[i + 1].toInt()
+                    val sample = ((hi shl 8) or lo).toShort() / 32768.0
+                    sumSq += sample * sample
+                    samples++
+                    i += 2
+                }
+                if (samples > 0) {
+                    val rms = sqrt(sumSq / samples).toFloat()
+                    _amplitude.value = (rms * 4.2f).coerceIn(0.08f, 1f)
+                }
+                offset += written
+            }
+            // Drain buffered hardware audio cleanly without clipping the final syllable,
+            // while remaining immediately responsive to barge-in stopSpeaking().
+            val totalFrames = pcm.size / 2
+            var waitedMs = 0
+            while (activeAudioTrack === track && waitedMs < 650) {
+                val played = runCatching { track.playbackHeadPosition }.getOrDefault(totalFrames)
+                if (played >= totalFrames) break
+                Thread.sleep(35)
+                waitedMs += 35
+            }
+        } catch (t: Throwable) {
+            diagnostics.warn("VoiceController", "AudioTrack playback interrupted: ${t.message}")
+        } finally {
+            runCatching {
+                track.pause()
+                track.flush()
+                track.stop()
+                track.release()
+            }
+            if (activeAudioTrack === track) {
+                activeAudioTrack = null
+            }
+            if (!keepSpeakingState) {
+                _isSpeaking.value = false
+                _amplitude.value = 0f
+            }
+        }
+    }
+
+    private fun speakWithSystemTts(cleanText: String) {
+        val engine = tts ?: return
+        if (!ttsReady) return
         val utteranceId = "friday-${UUID.randomUUID()}"
-        engine.speak(clean, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        engine.speak(cleanText, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
     }
 
     fun stopSpeaking() {
+        neuralPlaybackJob?.cancel()
+        neuralPlaybackJob = null
+        activeAudioTrack?.let { track ->
+            activeAudioTrack = null
+            runCatching {
+                track.pause()
+                track.flush()
+                track.stop()
+                track.release()
+            }
+        }
         tts?.stop()
         stopSpeakingPulse()
     }
@@ -194,7 +376,6 @@ class VoiceController(
             return
         }
 
-        // Barge-in: stop speaking immediately when user initiates voice capture
         stopSpeaking()
 
         mainHandler.post {
@@ -288,7 +469,7 @@ class VoiceController(
     }
 
     fun release() {
-        stopSpeakingPulse()
+        stopSpeaking()
         mainHandler.post {
             runCatching { speechRecognizer?.destroy() }
             speechRecognizer = null
@@ -333,12 +514,31 @@ class VoiceController(
     }
 
     companion object {
+        /**
+         * Splits longer replies into a fast-starting opening chunk (~120-230 chars at a sentence boundary)
+         * and the remaining body so neural TTS starts speaking within seconds while prefetching the rest.
+         */
+        internal fun splitForFastStart(cleanText: String): Pair<String, String> {
+            if (cleanText.length <= 250) return cleanText to ""
+            val window = cleanText.substring(0, minOf(250, cleanText.length))
+            val sentenceEnd = listOf(". ", "! ", "? ").map { window.lastIndexOf(it) }.maxOrNull() ?: -1
+            val splitAt = when {
+                sentenceEnd >= 75 -> sentenceEnd + 1
+                else -> {
+                    val spaceIdx = window.lastIndexOf(' ')
+                    if (spaceIdx >= 110) spaceIdx else -1
+                }
+            }
+            if (splitAt <= 0 || splitAt >= cleanText.length - 45) return cleanText to ""
+            return cleanText.substring(0, splitAt).trim() to cleanText.substring(splitAt).trim()
+        }
+
         fun sanitizeForSpeech(text: String): String = text
             .replace(Regex("""```[\s\S]*?```"""), " code snippet ")
             .replace(Regex("""[*_`#>\[\]]"""), "")
-            .replace(Regex("""https?://\S+"""), "link")
+            .replace(Regex("""https?://\S+"""), "")
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .take(1500)
+            .take(1200)
     }
 }

@@ -144,7 +144,7 @@ fun WorldMonitorScreen(
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("Live Weather & Philippines News", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
                             Text(
-                                "Opt in to pull live ${uiState.settings.defaultCity} forecasts from Open-Meteo and headlines from GMA News, Inquirer, Rappler, Philstar, and BBC Asia. No API key required.",
+                                "Opt in to pull live ${uiState.settings.defaultCity} forecasts from Open-Meteo and headlines from Visayan Daily Star, Digicast Negros, GMA News, Inquirer, Rappler, Philstar, and BBC Asia. No API key required.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = FridayColors.TextSecondary,
                             )
@@ -175,13 +175,15 @@ fun WorldMonitorScreen(
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.clickable { editingCity = !editingCity },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clickable { editingCity = !editingCity },
                                 ) {
                                     Icon(Icons.Default.LocationOn, contentDescription = null, tint = FridayColors.Accent, modifier = Modifier.size(16.dp))
                                     Text(
@@ -194,6 +196,8 @@ fun WorldMonitorScreen(
                                     text = if (editingCity) "Done" else "Change",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = FridayColors.AccentSoft,
+                                    maxLines = 1,
+                                    softWrap = false,
                                     modifier = Modifier.clickable { editingCity = !editingCity },
                                 )
                             }
@@ -300,7 +304,7 @@ fun WorldMonitorScreen(
                 if (visibleHeadlines.isEmpty()) {
                     item {
                         Text(
-                            text = "Tap the refresh icon above to sync latest Philippines & Asia headlines.",
+                            text = "Tap the refresh icon above to sync latest Bacolod, Philippines & Asia headlines.",
                             style = MaterialTheme.typography.bodySmall,
                             color = FridayColors.TextMuted,
                             modifier = Modifier.padding(vertical = 8.dp),
@@ -320,7 +324,11 @@ fun WorldMonitorScreen(
                                     Text(
                                         text = h.category,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (h.category == "Philippines") FridayColors.Accent else FridayColors.TextMuted,
+                                        color = when (h.category) {
+                                            "Bacolod & Negros" -> FridayColors.Emerald
+                                            "Philippines" -> FridayColors.Accent
+                                            else -> FridayColors.TextMuted
+                                        },
                                     )
                                     Text("·", color = FridayColors.TextMuted)
                                     Text(h.source, style = MaterialTheme.typography.labelSmall, color = FridayColors.TextMuted)

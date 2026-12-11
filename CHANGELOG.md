@@ -2,6 +2,35 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.3.0-alpha.1] — Studio Neural Voice Packs, Direct Local/Esports Intelligence & UI Polish
+
+### Added & Upgraded
+- **Natural Studio Neural Voice Engine (`:core-voice`):**
+  - Replaced robotic Android system TTS default with `NeuralVoiceSynthesizer` supporting **Gemini Native Speech Generation** (`gemini-2.5-flash-preview-tts`, `gemini-3.1-flash-tts`, `gemini-2.5-pro-preview-tts` — works with your existing Gemini API key, zero extra accounts) and **OpenAI Neural TTS** (`gpt-4o-mini-tts` raw 24 kHz PCM), with automatic offline fallback to high-quality Android TTS.
+  - Added 8 Gemini voice packs (`Aoede`, `Kore`, `Leda`, `Zephyr`, `Callirrhoe`, `Autonoe`, plus deeper Jarvis-style `Charon` and `Fenrir`) and 5 OpenAI neural voices (`Nova`, `Sage`, `Shimmer`, `Coral`, `Onyx`).
+  - Streams raw 24 kHz 16-bit PCM directly through Android `AudioTrack` (`USAGE_ASSISTANT`) while computing real-time chunk RMS amplitude to animate the 5-bar champagne-gold visualizer on every syllable, with instant barge-in and clean hardware tail-drain.
+  - Added a 2-chunk fast-start synthesis pipeline: splits long replies at a clean sentence boundary so FRIDAY starts speaking within ~3–4 seconds while prefetching the rest in parallel.
+- **Direct JARVIS/FRIDAY Responses (Zero Deflection, Clean Rich Text):**
+  - Upgraded `WebResearchClient` to combine live **Google News Philippines RSS Search (`hl=en-PH&gl=PH`)** + **DuckDuckGo Instant Answer** + **Wikipedia** + direct HTTPS webpage excerpts (zero API key required).
+  - Upgraded `WorldMonitorClient` to fetch all 7 feeds in **parallel** (`coroutineScope + async`) and added **Visayan Daily Star** and **Digicast Negros** (`Bacolod & Negros` category) alongside GMA News, Inquirer, Rappler, Philstar, and BBC Asia, with automatic one-time migration for existing installs.
+  - Strengthened `FridayBrain` system prompt to always execute tools and report verified facts directly without telling the user to check external websites and without raw markdown asterisks.
+  - Added `formatAssistantRichText()` in `HudScreen` to cleanly style any bold/italic/bullet formatting without showing raw `*` tokens, plus a top-bar **New Chat** button.
+- **Multi-API Resilience & Zero-Friction Upgrades:**
+  - **Valorant Esports (`ValorantEsportsClient`):** Uses configured HenrikDev / PandaScore endpoint + key when provided, and automatically falls back to live open VLR.gg JSON schedules & results (`upcoming` + `results`) when no key is set or HenrikDev returns unauthorized.
+  - **Twitch Helix (`TwitchClient`):** Accepts either a Twitch Client Secret (automatically exchanged via OAuth2 `client_credentials` at `id.twitch.tv/oauth2/token` and cached in memory) or a direct OAuth Access Token, plus `/search/channels?live_only=true` fallback for channel/game searches.
+  - **UI Polish (`SettingsDiagnosticsScreen`, `WorldMonitorScreen`, `MemoryVaultScreen`, `ToolsHubScreen`):** Redesigned Settings into sleek Deep Carbon + Warm Amber rounded cards with a top **Voice & Persona** neural voice-pack picker and Preview Voice button; fixed horizontal overflow on Briefing's `Change` city action and balanced single-line Memory action buttons.
+
+### Verified on Real Hardware (Samsung Galaxy S24, `SM-S921B`, Android 17 / API 37)
+- **Unit tests:** `31` unique JUnit tests across all modules (`0` failures), including `MockWebServer` tests for Gemini/OpenAI Neural TTS, Google News PH + DuckDuckGo search, Open-Meteo geocoding fallback, parallel RSS parsing, Twitch OAuth2 client-credentials exchange & channel search, Valorant HenrikDev + VLR.gg fallback, Gemini 503/404 failover & `thoughtSignature` preservation, and OpenAI-compatible tool-calling + fallback.
+- **Live Galaxy S24 hardware verification (`0` crashes):**
+  - **Neural Voice (`gemini-2.5-flash-preview-tts/Aoede` @ 24 kHz PCM):** Verified live synthesis and `AudioTrack` playback across multiple turns (`2.02 MB`, `879 KB`, `257 KB`, `611 KB`, `123 KB`), animating the orbital gold visualizer in real time.
+  - **Direct Bacolod City Local News (`web_research` + Gemini):** Delivered live Bacolod headlines (MMFF Grand Float Parade in Bacolod, Batang Pinoy, Code White, local reports) directly with zero deflection and zero raw asterisks.
+  - **Briefing Screen (Parallel RSS + Open-Meteo):** Loaded `Bacolod City, Western Visayas, Philippines` weather (`27°C Partly cloudy`) and live `Bacolod & Negros` (`Visayan Daily Star`, `Digicast Negros`), `Philippines`, and `Asia & World` headlines in under 4 seconds with clean layout.
+  - **Valorant Esports Live Schedule:** Delivered live upcoming Red Bull Home Ground 2026 matches (`Fnatic vs G2 Esports`, `Envy vs YFP`, `Shopify Rebellion Black vs LOUD`, `T1 vs Fnatic`, `100 Thieves vs Sentinels`) directly.
+  - **Live Gemini 503 Auto-Failover:** Verified live recovery when `gemini-2.5-flash` returned a transient `HTTP 503` — FRIDAY automatically discovered and failed over to `gemini-3.1-flash-lite` in `1.2s` with zero user-facing errors.
+  - **Twitch Helix:** Confirmed honest HTTP 401 expiry notice on the device's previously saved credential; live Twitch stream listing requires pasting a valid Twitch Client ID + Client Secret (or fresh OAuth token) in Settings.
+  - **Local Tools & UI Audit:** Verified `calculate 18 * 24 = 432`, settings migration, and visual screenshots of HUD, Briefing, Settings (`Voice & Persona`, `Memory`, `Tools`).
+
 ## [1.2.2-alpha.1] — Live-Verified 503/Timeout Auto-Failover & HenrikDev Valorant Fix
 
 ### Fixed (Verified Against Live Galaxy S24 API Logs)

@@ -75,12 +75,13 @@ fun MemoryVaultScreen(
         item {
             Card(
                 colors = CardDefaults.cardColors(containerColor = FridayColors.HudCard),
-                border = BorderStroke(1.dp, FridayColors.Emerald.copy(alpha = 0.45f)),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+                border = BorderStroke(0.75.dp, FridayColors.HudBorder),
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Icon(Icons.Default.Lock, contentDescription = null, tint = FridayColors.Emerald)
-                        Text("How FRIDAY stores & protects your data", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
+                        Text("Encrypted local memory", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
                     }
                     Text(
                         "• Memory facts, notes, and chat history are encrypted locally with AES-256-GCM via Android Keystore.\n" +
@@ -92,10 +93,10 @@ fun MemoryVaultScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(onClick = onExportJson) {
-                            Text("Share/Export JSON", color = FridayColors.CyanGlow)
+                            Text("Export JSON", color = FridayColors.Accent, maxLines = 1)
                         }
                         OutlinedButton(onClick = { confirmWipe = true }) {
-                            Text("Wipe All Data", color = FridayColors.Crimson)
+                            Text("Wipe All", color = FridayColors.Crimson, maxLines = 1)
                         }
                     }
                 }
@@ -109,7 +110,7 @@ fun MemoryVaultScreen(
                 border = BorderStroke(1.dp, FridayColors.HudBorder),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("ADD MEMORY FACT", style = MaterialTheme.typography.labelMedium, color = FridayColors.CyanGlow)
+                    Text("Add memory fact", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
                     OutlinedTextField(
                         value = newKey,
                         onValueChange = { newKey = it },
@@ -186,7 +187,7 @@ fun MemoryVaultScreen(
         // Local Notes & Tasks Section
         item {
             Spacer(Modifier.height(6.dp))
-            Text("ENCRYPTED NOTES & TASKS (${uiState.notes.size})", style = MaterialTheme.typography.labelMedium, color = FridayColors.CyanGlow)
+            Text("Notes & tasks (${uiState.notes.size})", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(

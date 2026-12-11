@@ -68,20 +68,20 @@ fun ToolsHubScreen(
                 border = BorderStroke(1.dp, FridayColors.HudBorder),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("OPT-IN NETWORK INTEGRATIONS", style = MaterialTheme.typography.labelMedium, color = FridayColors.CyanGlow)
+                    Text("Network integrations", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
                     ToggleRow("Weather (Open-Meteo, no key)", uiState.settings.optInWeather) { v ->
                         onUpdateSettings { it.copy(optInWeather = v) }
                     }
                     ToggleRow("World Monitor RSS Feeds (no key)", uiState.settings.optInWorldMonitor) { v ->
                         onUpdateSettings { it.copy(optInWorldMonitor = v) }
                     }
-                    ToggleRow("Web & Wikipedia Lookup (no key)", uiState.settings.optInWebSearch) { v ->
+                    ToggleRow("Live Web & News Search (no key)", uiState.settings.optInWebSearch) { v ->
                         onUpdateSettings { it.copy(optInWebSearch = v) }
                     }
-                    ToggleRow("Twitch Helix API (needs credentials in Settings)", uiState.settings.optInTwitch) { v ->
+                    ToggleRow("Twitch Helix API (Client ID + Secret/Token)", uiState.settings.optInTwitch) { v ->
                         onUpdateSettings { it.copy(optInTwitch = v) }
                     }
-                    ToggleRow("Valorant Esports Feed (needs endpoint in Settings)", uiState.settings.optInValorant) { v ->
+                    ToggleRow("Valorant Esports (live VLR.gg or custom key)", uiState.settings.optInValorant) { v ->
                         onUpdateSettings { it.copy(optInValorant = v) }
                     }
                     ToggleRow("Custom Webhooks ('Do Anything' Bridge)", uiState.settings.optInWebhooks) { v ->
@@ -98,7 +98,7 @@ fun ToolsHubScreen(
                 border = BorderStroke(1.dp, FridayColors.CyanGlow.copy(alpha = 0.4f)),
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("CUSTOM WEBHOOK TOOL ('DO ANYTHING' BRIDGE)", style = MaterialTheme.typography.labelMedium, color = FridayColors.CyanGlow)
+                    Text("Custom webhook bridge", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
                     Text(
                         "Connect FRIDAY to Home Assistant, n8n, PC scripts, or smart home endpoints. Every webhook run requires explicit confirmation via SecurityPolicy.",
                         style = MaterialTheme.typography.bodySmall,
@@ -182,7 +182,7 @@ fun ToolsHubScreen(
 
         // Registered Tool Registry Catalog
         item {
-            Text("TOOL REGISTRY (${uiState.registeredTools.size} BUILT-IN)", style = MaterialTheme.typography.labelMedium, color = FridayColors.CyanGlow)
+            Text("Available tools (${uiState.registeredTools.size})", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
         }
 
         items(uiState.registeredTools, key = { it.name }) { spec ->

@@ -27,6 +27,7 @@ import com.friday.assistant.core.tools.ToolParameter
 import com.friday.assistant.core.tools.ToolRegistry
 import com.friday.assistant.core.tools.ToolRiskLevel
 import com.friday.assistant.core.tools.ToolSpec
+import com.friday.assistant.core.voice.NeuralVoiceSynthesizer
 import com.friday.assistant.core.voice.OwnerVoiceprintStore
 import com.friday.assistant.core.voice.VoiceController
 import com.friday.assistant.core.voice.VoiceUtteranceRecorder
@@ -71,14 +72,20 @@ class FridayAppContainer(context: Context) {
     val secretVault: SecretVault = EncryptedPrefsSecretVault(appContext, cryptoBox)
     val eventStore: EventStore = SqliteEventStore(appContext, cryptoBox)
     val deviceActions = AndroidDeviceActions(appContext)
-    val voiceController = VoiceController(appContext, diagnostics)
+    private val _settings = MutableStateFlow(settingsStore.load())
+    val settingsFlow: StateFlow<AssistantSettings> = _settings.asStateFlow()
+
+    val neuralVoiceSynthesizer = NeuralVoiceSynthesizer(
+        geminiApiKeyProvider = { secretVault.getSecret(SecretKeys.GEMINI_API_KEY) },
+        openAiApiKeyProvider = { secretVault.getSecret(SecretKeys.OPENAI_API_KEY) },
+        openAiBaseUrlProvider = { _settings.value.openAiBaseUrl },
+        diagnostics = diagnostics,
+    )
+    val voiceController = VoiceController(appContext, diagnostics, neuralVoiceSynthesizer)
     val ownerVoiceprintStore = OwnerVoiceprintStore(appContext, cryptoBox)
     val voiceUtteranceRecorder = VoiceUtteranceRecorder()
     val wakeWordProfileStore = WakeWordProfileStore(appContext)
     val wakeWordEngine = WakeWordEngine(wakeWordProfileStore)
-
-    private val _settings = MutableStateFlow(settingsStore.load())
-    val settingsFlow: StateFlow<AssistantSettings> = _settings.asStateFlow()
 
     private val _latestWorldMonitor = MutableStateFlow<WorldMonitorSnapshot?>(null)
     val latestWorldMonitor: StateFlow<WorldMonitorSnapshot?> = _latestWorldMonitor.asStateFlow()
@@ -480,17 +487,17 @@ class FridayAppContainer(context: Context) {
         toolRegistry.register(
             ToolSpec(
                 name = ToolNames.WORLD_MONITOR,
-                displayName = "World Monitor Briefing",
-                description = "Fetch live global news, space, and tech headlines from opt-in RSS feeds and open the World Monitor HUD.",
+                displayName = "Bacolod, PH & World Monitor",
+                description = "Fetch live headlines from Visayan Daily Star, Digicast Negros (Bacolod/Negros), GMA News, Inquirer, Rappler, Philstar, and BBC Asia.",
                 category = "Integrations",
                 riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
                 optInKey = OptInKeys.WORLD_MONITOR,
             ),
         ) {
-            val snapshot = worldMonitorClient.fetchSnapshot(_settings.value.customRssFeeds)
+            val snapshot = worldMonitorClient.fetchSnapshot(_settings.value.customRssFeeds, maxPerFeed = 3)
             _latestWorldMonitor.value = snapshot
             ToolExecutionResult.Success(
-                summary = snapshot.toBriefingText(maxItems = 7),
+                summary = snapshot.toBriefingText(maxItems = 10),
                 uiAction = UI_ACTION_OPEN_WORLD_MONITOR,
             )
         }
@@ -498,12 +505,12 @@ class FridayAppContainer(context: Context) {
         toolRegistry.register(
             ToolSpec(
                 name = ToolNames.WEB_RESEARCH,
-                displayName = "Web & Wikipedia Lookup",
-                description = "Fetch a grounded Wikipedia summary for a topic or read text from an HTTPS URL.",
+                displayName = "Live Web & News Search",
+                description = "Search live Google News Philippines, DuckDuckGo, Wikipedia, or read any HTTPS URL for current local/global news, Bacolod updates, sports, or facts.",
                 category = "Integrations",
                 riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
                 optInKey = OptInKeys.WEB_SEARCH,
-                parameters = listOf(ToolParameter("query_or_url", "string", "Topic name or full https:// URL", required = true)),
+                parameters = listOf(ToolParameter("query_or_url", "string", "Search query (e.g. 'Bacolod City news', 'VCT Pacific') or full https:// URL", required = true)),
             ),
         ) { args ->
             webResearchClient.lookupTopicOrUrl(args["query_or_url"].orEmpty()).fold(

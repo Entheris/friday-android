@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
@@ -66,7 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +99,7 @@ fun HudScreen(
     onStopScreenShare: () -> Unit,
     onRequestCamera: () -> Unit,
     onClearVisualFrame: () -> Unit,
+    onNewChat: () -> Unit,
     onOpenTab: (FridayTab) -> Unit,
     onConfirmDecision: (Boolean) -> Unit,
     onDismissBanner: () -> Unit,
@@ -161,6 +167,13 @@ fun HudScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (hasMessages) {
+                    MinimalIconCircle(
+                        icon = Icons.Default.Edit,
+                        contentDescription = "New Chat",
+                        onClick = onNewChat,
+                    )
+                }
                 MinimalIconCircle(
                     icon = Icons.Default.Public,
                     contentDescription = "Briefing",
@@ -634,8 +647,9 @@ private fun MinimalMessageItem(message: ChatMessage) {
                         .clip(CircleShape)
                         .background(if (message.isError) FridayColors.Crimson else FridayColors.Accent),
                 )
+                val formatted = remember(message.content) { formatAssistantRichText(message.content) }
                 Text(
-                    text = message.content,
+                    text = formatted,
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (message.isError) FridayColors.Crimson else FridayColors.TextPrimary,
                     modifier = Modifier.weight(1f),
@@ -684,5 +698,28 @@ private fun MinimalMessageItem(message: ChatMessage) {
                 }
             }
         }
+    }
+}
+
+private val RICH_TOKEN_REGEX = Regex("""\*\*(.+?)\*\*|\*([^*\n]+?)\*""")
+private val BULLET_LINE_REGEX = Regex("""(?m)^[\t ]*\*\s+""")
+
+private fun formatAssistantRichText(raw: String) = buildAnnotatedString {
+    val cleaned = BULLET_LINE_REGEX.replace(raw, "• ")
+    var cursor = 0
+    for (match in RICH_TOKEN_REGEX.findAll(cleaned)) {
+        if (match.range.first > cursor) {
+            append(cleaned.substring(cursor, match.range.first))
+        }
+        val bold = match.groups[1]?.value
+        val italic = match.groups[2]?.value
+        when {
+            bold != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = FridayColors.TextPrimary)) { append(bold) }
+            italic != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = FridayColors.AccentSoft)) { append(italic) }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < cleaned.length) {
+        append(cleaned.substring(cursor))
     }
 }

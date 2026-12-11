@@ -26,9 +26,11 @@ android {
 dependencies {
     api(project(":core-common"))
     api(project(":core-memory"))
+    api(libs.okhttp)
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.okhttp.mockwebserver)
 }
