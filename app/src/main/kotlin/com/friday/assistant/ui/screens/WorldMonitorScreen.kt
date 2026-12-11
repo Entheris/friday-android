@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -24,8 +25,10 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -78,18 +81,27 @@ fun WorldMonitorScreen(
     }
     val freeDrops = uiState.gamingSnapshot?.freeDrops.orEmpty()
     val steamHighlights = uiState.gamingSnapshot?.steamHighlights.orEmpty()
-    val valorantLines = remember(uiState.valorantPulseSummary) {
+    val valorantPatchLine = remember(uiState.valorantPulseSummary) {
         uiState.valorantPulseSummary
             ?.lineSequence()
             ?.map { it.trim() }
-            ?.filter { it.startsWith("Valorant Live Patch") || it.startsWith("- ") }
+            ?.firstOrNull { it.startsWith("Valorant Live Patch") }
+            ?.removePrefix("Valorant Live Patch/Client:")
+            ?.trim()
+    }
+    val valorantItems = remember(uiState.valorantPulseSummary) {
+        uiState.valorantPulseSummary
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.startsWith("- ") }
+            ?.map { it.removePrefix("- ").trim() }
             ?.take(4)
             ?.toList()
             .orEmpty()
     }
-    val categories = remember(allHeadlines, freeDrops, steamHighlights, valorantLines) {
+    val categories = remember(allHeadlines, freeDrops, steamHighlights, valorantItems) {
         val base = allHeadlines.map { it.category }.distinct().toMutableList()
-        if ((freeDrops.isNotEmpty() || steamHighlights.isNotEmpty() || valorantLines.isNotEmpty()) && "Gaming" !in base) {
+        if ((freeDrops.isNotEmpty() || steamHighlights.isNotEmpty() || valorantItems.isNotEmpty()) && "Gaming" !in base) {
             base.add("Gaming")
         }
         listOf("All") + base
@@ -317,69 +329,216 @@ fun WorldMonitorScreen(
                     }
                 }
 
-                // Valorant Live Pulse Card when viewing Gaming or All
-                if ((selectedCategory == "Gaming" || selectedCategory == "All") && valorantLines.isNotEmpty()) {
-                    item(key = "valorant_live_pulse") {
+                // 1. Valorant Section — individual card per headline/match + compact live patch pill
+                if ((selectedCategory == "Gaming" || selectedCategory == "All") && (valorantPatchLine != null || valorantItems.isNotEmpty())) {
+                    item(key = "header_valorant") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.SportsEsports, contentDescription = null, tint = Color(0xFFF472B6), modifier = Modifier.size(16.dp))
+                                Text("Valorant", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
+                            }
+                            if (valorantPatchLine != null) {
+                                Surface(
+                                    color = Color(0xFFF472B6).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = valorantPatchLine.substringBefore("(").trim(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFF472B6),
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    itemsIndexed(valorantItems, key = { idx, line -> "val_$idx:$line" }) { _, line ->
                         Surface(
-                            onClick = { onAskFridayAboutHeadline("Give me the full Valorant patch, roster news, and upcoming VCT matches breakdown") },
+                            onClick = { onAskFridayAboutHeadline("Give me full context on this Valorant update: $line") },
                             color = FridayColors.GlassFill,
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.75.dp, Color(0xFFF472B6).copy(alpha = 0.28f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem(),
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("Valorant · Live Patch & VCT Pulse", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
-                                valorantLines.forEach { line ->
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Surface(
+                                    color = Color(0xFFF472B6).copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                ) {
                                     Text(
-                                        text = line.removePrefix("- "),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (line.startsWith("Valorant Live Patch")) FridayColors.AccentSoft else FridayColors.TextSecondary,
+                                        text = if (line.contains(" | ")) "MATCH" else "VLR",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFF472B6),
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                     )
+                                }
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                                    color = FridayColors.TextPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 2. Free PC Game Giveaways — each free game in its own spacious card!
+                if ((selectedCategory == "Gaming" || selectedCategory == "All") && freeDrops.isNotEmpty()) {
+                    item(key = "header_free_drops") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Default.LocalOffer, contentDescription = null, tint = FridayColors.Emerald, modifier = Modifier.size(16.dp))
+                            Text("Free PC Games", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
+                        }
+                    }
+                    itemsIndexed(freeDrops.take(4), key = { idx, drop -> "drop_$idx:${drop.title}" }) { _, drop ->
+                        Surface(
+                            onClick = { onAskFridayAboutHeadline("Tell me about the free game giveaway: ${drop.title}") },
+                            color = FridayColors.GlassFill,
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.75.dp, FridayColors.Emerald.copy(alpha = 0.30f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        text = drop.title.replace(" Giveaway", "", ignoreCase = true),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp),
+                                        color = FridayColors.TextPrimary,
+                                    )
+                                    Text(
+                                        text = drop.platforms,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FridayColors.TextMuted,
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Surface(
+                                        color = FridayColors.Emerald.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(8.dp),
+                                    ) {
+                                        Text(
+                                            text = "FREE",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = FridayColors.Emerald,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        )
+                                    }
+                                    if (drop.worth.isNotBlank() && drop.worth != "N/A") {
+                                        Text(
+                                            text = "was ${drop.worth}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = FridayColors.TextMuted,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Gaming Community Highlights (Free Game Drops + Steam PH Deals) when viewing Gaming or All
-                if ((selectedCategory == "Gaming" || selectedCategory == "All") && (freeDrops.isNotEmpty() || steamHighlights.isNotEmpty())) {
-                    item(key = "gaming_hub_card") {
+                // 3. Steam Philippines Deals — each game gets its own clean card with price & discount pill!
+                if ((selectedCategory == "Gaming" || selectedCategory == "All") && steamHighlights.isNotEmpty()) {
+                    item(key = "header_steam_deals") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(Icons.Default.SportsEsports, contentDescription = null, tint = FridayColors.Accent, modifier = Modifier.size(16.dp))
+                            Text("Steam Philippines", style = MaterialTheme.typography.titleMedium, color = FridayColors.TextPrimary)
+                        }
+                    }
+                    itemsIndexed(steamHighlights.take(4), key = { idx, item -> "steam_$idx:${item.name}" }) { _, deal ->
                         Surface(
+                            onClick = { onAskFridayAboutHeadline("Tell me about ${deal.name} on Steam right now and whether the deal is worth it") },
                             color = FridayColors.GlassFill,
-                            shape = RoundedCornerShape(20.dp),
-                            border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                            shape = RoundedCornerShape(16.dp),
+                            border = BorderStroke(0.75.dp, FridayColors.HudBorder),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .animateItem(),
                         ) {
-                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Gaming Hub · Live Drops & Steam PH", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
-                                freeDrops.take(3).forEach { drop ->
-                                    val worth = if (drop.worth.isNotBlank() && drop.worth != "N/A") " · Free (was ${drop.worth})" else " · Free"
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = "FREE · ${drop.title} (${drop.platforms})$worth",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = FridayColors.Emerald,
-                                        modifier = Modifier.clickable {
-                                            onAskFridayAboutHeadline("Tell me about the free game giveaway: ${drop.title}")
-                                        },
+                                        text = deal.name,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 14.5.sp),
+                                        color = FridayColors.TextPrimary,
+                                    )
+                                    Text(
+                                        text = deal.section,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = FridayColors.TextMuted,
                                     )
                                 }
-                                steamHighlights.take(3).forEach { item ->
-                                    val disc = if (item.discountPercent > 0) " (-${item.discountPercent}%)" else ""
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
                                     Text(
-                                        text = "${item.section} · ${item.name} — ${item.priceDisplay}$disc",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = deal.priceDisplay,
+                                        style = MaterialTheme.typography.titleMedium,
                                         color = FridayColors.AccentSoft,
-                                        modifier = Modifier.clickable {
-                                            onAskFridayAboutHeadline("Tell me about ${item.name} on Steam right now")
-                                        },
                                     )
+                                    if (deal.discountPercent > 0) {
+                                        Surface(
+                                            color = FridayColors.AccentDim,
+                                            shape = RoundedCornerShape(8.dp),
+                                        ) {
+                                            Text(
+                                                text = "-${deal.discountPercent}%",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = FridayColors.Accent,
+                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+
+                // 4. Clean Editorial Headlines Section Header
+                if (visibleHeadlines.isNotEmpty()) {
+                    item(key = "header_headlines") {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = if (selectedCategory == "All") "Latest Headlines" else "$selectedCategory Headlines",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = FridayColors.TextPrimary,
+                        )
                     }
                 }
 

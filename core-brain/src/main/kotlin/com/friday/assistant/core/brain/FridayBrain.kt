@@ -594,7 +594,7 @@ class FridayBrain(
         appendLine("- PROACTIVE MULTI-TOOL SYNTHESIS: If the user asks to 'catch me up', 'brief me', or asks a multi-part question, call all relevant tools in parallel in the same round and weave everything into one seamless personal briefing.")
         appendLine("- ONLY report verified facts returned by tools. Never invent live scores, headlines, weather, or tool outputs.")
         appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
-        appendLine("- CLEAN SPOKEN PROSE: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. Write crisp, natural prose that looks clean on screen and sounds human when spoken aloud.")
+        appendLine("- CLEAN SPOKEN PROSE & SCANNABLE SEPARATE PARAGRAPHS: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. When covering multiple topics, games, or deals, give EACH distinct game or topic its own short paragraph (2-3 crisp sentences) separated by a blank line so FRIDAY's UI automatically separates each one into its own easy-to-read card. Never put a line break in the middle of a sentence.")
         appendLine()
         appendLine("User Context:")
         appendLine("- Current local time: $now")

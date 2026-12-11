@@ -2,6 +2,21 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.5.1-alpha.1] — Scannable Topic-Separated Chat Cards & Individual Game/Deal Briefing Cards
+
+### Readability & Card Separation Upgrades
+- **Smart Topic-Separated Chat Cards (`StructuredReplyCards.kt`, `HudScreen.kt`):**
+  - Automatically splits multi-topic and multi-game FRIDAY replies into distinct, color-coded frosted glass cards with crisp category pills (`WEATHER`, `LOCAL BRIEF`, `VALORANT`, `STEAM & DEALS`, `GAMING`, `TWITCH`, `PERSONAL`), generous spacing, and smooth staggered entrance animations.
+  - Pulls short intro greetings and trailing follow-up questions cleanly outside the cards so they read naturally, and normalizes stray mid-sentence line wraps while keeping single-topic answers in one compact card.
+- **Individual Game, Giveaway & Valorant Cards in Briefing (`WorldMonitorScreen.kt`):**
+  - Separated every **Valorant** update/match into its own tappable card with a `VLR` / `MATCH` badge and a compact live patch pill (`v13.11.00.6022148`).
+  - Separated every **Free PC Game** giveaway into its own card with a bright emerald `FREE` pill badge, platform subtitle, and original value.
+  - Separated every **Steam Philippines** deal into its own card with crisp `₱` pricing and discount badge (`-90%`, `-40%`).
+
+### Verified Results (`39` Unit Tests + Live Galaxy S24 Verification)
+- **Automated unit tests:** `39` unique JUnit tests passed (`0` failures) across all 9 modules (including 3 new `AssistantReplyParserTest` cases).
+- **Live Galaxy S24 (`SM-S921B`, Android 17 / API 37, `0` crashes):** Installed `1.5.1-alpha.1-debug` and verified separated color-coded topic cards (`STEAM & DEALS`, single-card Valorant reply, and clean detached follow-up questions) live on OLED hardware.
+
 ## [1.5.0-alpha.1] — Tailored Context Engine, Holographic Motion Polish & Full-Suite Verification
 
 ### Tailored Personalization & Context-Aware Responses

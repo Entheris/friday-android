@@ -85,14 +85,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.friday.assistant.FridayTab
@@ -103,6 +99,7 @@ import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.feature.vision.ProjectionLifecycleState
 import com.friday.assistant.ui.components.FridayVisualizer
+import com.friday.assistant.ui.components.StructuredReplyStack
 import com.friday.assistant.ui.theme.FridayColors
 import kotlin.math.PI
 import kotlin.math.cos
@@ -1040,88 +1037,53 @@ private fun FrostedMessageCard(message: ChatMessage) {
             }
         }
     } else {
-        Surface(
-            color = FridayColors.GlassFill,
-            shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(
-                width = 0.75.dp,
-                color = if (message.isError) FridayColors.Crimson.copy(alpha = 0.45f) else FridayColors.HudBorder,
-            ),
+        Column(
             modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 6.dp)
-                            .width(3.dp)
-                            .height(18.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(
-                                brush = Brush.verticalGradient(
-                                    colors = if (message.isError) {
-                                        listOf(FridayColors.Crimson, FridayColors.Crimson.copy(alpha = 0.4f))
-                                    } else {
-                                        listOf(FridayColors.AccentSoft, FridayColors.Accent, FridayColors.AccentSecondary)
-                                    },
-                                ),
-                            ),
-                    )
-                    val formatted = remember(message.content) { formatAssistantRichText(message.content) }
-                    Text(
-                        text = formatted,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (message.isError) FridayColors.Crimson else FridayColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
+            StructuredReplyStack(
+                messageId = message.id,
+                rawContent = message.content,
+                isError = message.isError,
+            )
 
-                if (message.toolTrace.isNotEmpty()) {
-                    Text(
-                        text = if (expandTrace) {
-                            "Hide actions"
-                        } else {
-                            "${message.toolTrace.size} action${if (message.toolTrace.size > 1) "s" else ""} ▾"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = FridayColors.Accent.copy(alpha = 0.85f),
-                        modifier = Modifier
-                            .padding(start = 13.dp)
-                            .clickable { expandTrace = !expandTrace },
-                    )
-                    AnimatedVisibility(
-                        visible = expandTrace,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically(),
+            if (message.toolTrace.isNotEmpty()) {
+                Text(
+                    text = if (expandTrace) {
+                        "Hide actions"
+                    } else {
+                        "${message.toolTrace.size} action${if (message.toolTrace.size > 1) "s" else ""} ▾"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = FridayColors.Accent.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .padding(start = 6.dp)
+                        .clickable { expandTrace = !expandTrace },
+                )
+                AnimatedVisibility(
+                    visible = expandTrace,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically(),
+                ) {
+                    Surface(
+                        color = FridayColors.HudSurface.copy(alpha = 0.90f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, FridayColors.HudBorder),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Surface(
-                            color = FridayColors.HudSurface.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(0.75.dp, FridayColors.HudBorder),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 13.dp),
-                        ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                message.toolTrace.forEach { t ->
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            message.toolTrace.forEach { t ->
+                                Text(
+                                    text = "${t.toolName} · ${t.status} (${t.durationMs}ms)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = FridayColors.AccentSoft,
+                                )
+                                if (t.outputPreview.isNotBlank()) {
                                     Text(
-                                        text = "${t.toolName} · ${t.status} (${t.durationMs}ms)",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = FridayColors.AccentSoft,
+                                        text = t.outputPreview,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FridayColors.TextSecondary,
                                     )
-                                    if (t.outputPreview.isNotBlank()) {
-                                        Text(
-                                            text = t.outputPreview,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = FridayColors.TextSecondary,
-                                        )
-                                    }
                                 }
                             }
                         }
@@ -1129,28 +1091,5 @@ private fun FrostedMessageCard(message: ChatMessage) {
                 }
             }
         }
-    }
-}
-
-private val RICH_TOKEN_REGEX = Regex("""\*\*(.+?)\*\*|\*([^*\n]+?)\*""")
-private val BULLET_LINE_REGEX = Regex("""(?m)^[\t ]*\*\s+""")
-
-private fun formatAssistantRichText(raw: String) = buildAnnotatedString {
-    val cleaned = BULLET_LINE_REGEX.replace(raw, "• ")
-    var cursor = 0
-    for (match in RICH_TOKEN_REGEX.findAll(cleaned)) {
-        if (match.range.first > cursor) {
-            append(cleaned.substring(cursor, match.range.first))
-        }
-        val bold = match.groups[1]?.value
-        val italic = match.groups[2]?.value
-        when {
-            bold != null -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = FridayColors.AccentSoft)) { append(bold) }
-            italic != null -> withStyle(SpanStyle(fontStyle = FontStyle.Italic, color = FridayColors.Accent)) { append(italic) }
-        }
-        cursor = match.range.last + 1
-    }
-    if (cursor < cleaned.length) {
-        append(cleaned.substring(cursor))
     }
 }
