@@ -81,8 +81,11 @@ fun ToolsHubScreen(
                     ToggleRow("Twitch Helix API (Client ID + Secret/Token)", uiState.settings.optInTwitch) { v ->
                         onUpdateSettings { it.copy(optInTwitch = v) }
                     }
-                    ToggleRow("Valorant Esports (live VLR.gg or custom key)", uiState.settings.optInValorant) { v ->
+                    ToggleRow("Valorant Updates & Esports (live VLR.gg + Riot patch)", uiState.settings.optInValorant) { v ->
                         onUpdateSettings { it.copy(optInValorant = v) }
+                    }
+                    ToggleRow("Gaming Community (Steam PH, Free Drops, IGN/PC Gamer)", uiState.settings.optInGamingCommunity) { v ->
+                        onUpdateSettings { it.copy(optInGamingCommunity = v) }
                     }
                     ToggleRow("Custom Webhooks ('Do Anything' Bridge)", uiState.settings.optInWebhooks) { v ->
                         onUpdateSettings { it.copy(optInWebhooks = v) }
@@ -148,7 +151,7 @@ fun ToolsHubScreen(
                                 hookUrl = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.CyanGlow, contentColor = FridayColors.VoidBlack),
+                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                     ) {
                         Text("Register Webhook Tool")
                     }

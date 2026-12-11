@@ -206,7 +206,12 @@ class VoiceController(
         }
 
         neuralPlaybackJob = scope.launch {
-            val (firstChunk, remainingChunk) = splitForFastStart(clean)
+            // Conserve Gemini free-tier daily TTS requests (1 request per reply); use 2-chunk streaming for OpenAI TTS
+            val (firstChunk, remainingChunk) = if (mode == VoiceEngineMode.OPENAI_NEURAL) {
+                splitForFastStart(clean)
+            } else {
+                clean to ""
+            }
 
             suspend fun synth(segment: String): Result<SynthesizedAudio> = when (mode) {
                 VoiceEngineMode.GEMINI_NEURAL -> neuralSynthesizer.synthesizeWithGemini(segment, geminiVoice)
@@ -216,9 +221,13 @@ class VoiceController(
 
             val firstResult = synth(firstChunk)
             if (firstResult.isFailure) {
-                val err = firstResult.exceptionOrNull()
-                diagnostics.warn("VoiceController", "Neural TTS fallback to device TTS: ${err?.message}")
-                _activeVoiceStatus.value = "Fallback to device TTS (${err?.message?.take(60)})"
+                val msg = firstResult.exceptionOrNull()?.message.orEmpty()
+                diagnostics.warn("VoiceController", "Neural TTS fallback to device TTS: $msg")
+                _activeVoiceStatus.value = if (msg.contains("429") || msg.contains("quota", ignoreCase = true)) {
+                    "Gemini TTS daily free quota reached · using HD Device TTS"
+                } else {
+                    "Device HD TTS fallback (${msg.take(54)})"
+                }
                 if (isActive) {
                     speakWithSystemTts(clean)
                 }
@@ -246,9 +255,12 @@ class VoiceController(
                         }
                     },
                     onFailure = { err ->
-                        diagnostics.warn("VoiceController", "Neural TTS chunk 2 skipped: ${err.message}")
+                        diagnostics.warn("VoiceController", "Neural TTS chunk 2 falling back to device TTS: ${err.message}")
                         _isSpeaking.value = false
                         _amplitude.value = 0f
+                        if (isActive) {
+                            speakWithSystemTts(remainingChunk)
+                        }
                     },
                 )
             }

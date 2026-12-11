@@ -236,7 +236,6 @@ class NeuralVoiceSynthesizer(
 
         val GEMINI_TTS_MODELS = listOf(
             "gemini-2.5-flash-preview-tts",
-            "gemini-3.1-flash-tts",
             "gemini-2.5-pro-preview-tts",
         )
 

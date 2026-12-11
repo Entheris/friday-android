@@ -237,6 +237,7 @@ object ToolNames {
     const val WEB_RESEARCH = "web_research"
     const val TWITCH_STATUS = "twitch_status"
     const val VALORANT_ESPORTS = "valorant_esports"
+    const val GAMING_COMMUNITY = "gaming_community"
     const val LIST_NOTIFICATIONS = "list_notifications"
     const val START_SCREEN_SHARE = "start_screen_share"
     const val RUN_CUSTOM_WEBHOOK = "run_custom_webhook"

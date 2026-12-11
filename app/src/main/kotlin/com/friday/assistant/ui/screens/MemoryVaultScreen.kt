@@ -133,7 +133,7 @@ fun MemoryVaultScreen(
                                 newVal = ""
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.CyanGlow, contentColor = FridayColors.VoidBlack),
+                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                     ) {
                         Text("Save Fact")
                     }

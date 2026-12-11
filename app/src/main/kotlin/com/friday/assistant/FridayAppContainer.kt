@@ -35,6 +35,8 @@ import com.friday.assistant.core.voice.WakeWordEngine
 import com.friday.assistant.core.voice.WakeWordProfileStore
 import com.friday.assistant.data.SettingsStore
 import com.friday.assistant.feature.integrations.CustomWebhookClient
+import com.friday.assistant.feature.integrations.GamingCommunityClient
+import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
 import com.friday.assistant.feature.integrations.OpenMeteoWeatherClient
 import com.friday.assistant.feature.integrations.TwitchClient
 import com.friday.assistant.feature.integrations.ValorantEsportsClient
@@ -93,9 +95,13 @@ class FridayAppContainer(context: Context) {
     private val _latestWeather = MutableStateFlow<WeatherReport?>(null)
     val latestWeather: StateFlow<WeatherReport?> = _latestWeather.asStateFlow()
 
+    private val _latestGamingSnapshot = MutableStateFlow<GamingCommunitySnapshot?>(null)
+    val latestGamingSnapshot: StateFlow<GamingCommunitySnapshot?> = _latestGamingSnapshot.asStateFlow()
+
     val weatherClient = OpenMeteoWeatherClient()
     val worldMonitorClient = WorldMonitorClient()
     val webResearchClient = WebResearchClient()
+    val gamingCommunityClient = GamingCommunityClient()
     val twitchClient = TwitchClient(
         clientIdProvider = { secretVault.getSecret(SecretKeys.TWITCH_CLIENT_ID) },
         accessTokenProvider = { secretVault.getSecret(SecretKeys.TWITCH_ACCESS_TOKEN) },
@@ -523,14 +529,20 @@ class FridayAppContainer(context: Context) {
             ToolSpec(
                 name = ToolNames.TWITCH_STATUS,
                 displayName = "Twitch Live Status",
-                description = "Check if a Twitch streamer is live or list top live streams (requires user Twitch credentials).",
+                description = "Check if a Twitch streamer is live, search live channels, or list top live Twitch streams (overall or by game category like VALORANT).",
                 category = "Integrations",
                 riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
                 optInKey = OptInKeys.TWITCH,
-                parameters = listOf(ToolParameter("channel", "string", "Twitch channel login name (optional)")),
+                parameters = listOf(
+                    ToolParameter("channel", "string", "Twitch channel login name (optional)"),
+                    ToolParameter("game", "string", "Game/category name, e.g. VALORANT, Dota 2 (optional)"),
+                ),
             ),
         ) { args ->
-            twitchClient.checkStreamOrTopLive(args["channel"].orEmpty()).fold(
+            twitchClient.checkStreamOrTopLive(
+                channelLogin = args["channel"].orEmpty(),
+                gameName = args["game"].orEmpty(),
+            ).fold(
                 onSuccess = { ToolExecutionResult.Success(it) },
                 onFailure = { ToolExecutionResult.Failure(it.message ?: "Twitch query failed") },
             )
@@ -539,18 +551,42 @@ class FridayAppContainer(context: Context) {
         toolRegistry.register(
             ToolSpec(
                 name = ToolNames.VALORANT_ESPORTS,
-                displayName = "Valorant Esports Feed",
-                description = "Fetch live/upcoming Valorant esports matches from user-configured esports endpoint.",
+                displayName = "Valorant Updates & Esports",
+                description = "Fetch live Valorant patch/game version, VLR.gg news & roster updates, and live/upcoming/recent VCT esports matches (zero API key required).",
                 category = "Integrations",
                 riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
                 optInKey = OptInKeys.VALORANT,
-                parameters = listOf(ToolParameter("team", "string", "Optional team filter, e.g. Sentinels, Paper Rex")),
+                parameters = listOf(
+                    ToolParameter("team", "string", "Optional team or topic filter, e.g. Paper Rex, Sentinels, patch"),
+                    ToolParameter("focus", "string", "Optional focus: all, updates, or matches"),
+                ),
             ),
         ) { args ->
-            valorantClient.fetchMatches(args["team"].orEmpty()).fold(
+            valorantClient.fetchMatches(
+                teamFilter = args["team"].orEmpty(),
+                focus = args["focus"].orEmpty().ifBlank { "all" },
+            ).fold(
                 onSuccess = { ToolExecutionResult.Success(it) },
-                onFailure = { ToolExecutionResult.Failure(it.message ?: "Valorant esports query failed") },
+                onFailure = { ToolExecutionResult.Failure(it.message ?: "Valorant updates query failed") },
             )
+        }
+
+        toolRegistry.register(
+            ToolSpec(
+                name = ToolNames.GAMING_COMMUNITY,
+                displayName = "Gaming Community Updates",
+                description = "Fetch live general gaming community news (IGN, PC Gamer, Dexerto), active free game giveaways & drops (GamerPower), and Steam Philippines top sellers & PHP deals.",
+                category = "Integrations",
+                riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
+                optInKey = OptInKeys.GAMING_COMMUNITY,
+                parameters = listOf(
+                    ToolParameter("topic", "string", "Optional focus: all, free, steam, deals, or news"),
+                ),
+            ),
+        ) { args ->
+            val snap = gamingCommunityClient.fetchSnapshot()
+            _latestGamingSnapshot.value = snap
+            ToolExecutionResult.Success(snap.toBriefingText(args["topic"].orEmpty()))
         }
 
         toolRegistry.register(
@@ -607,6 +643,12 @@ class FridayAppContainer(context: Context) {
         val res = weatherClient.fetchByCity(city)
         res.onSuccess { _latestWeather.value = it }
         return res
+    }
+
+    suspend fun refreshGamingCommunityDirect(): GamingCommunitySnapshot {
+        val snap = gamingCommunityClient.fetchSnapshot()
+        _latestGamingSnapshot.value = snap
+        return snap
     }
 
     fun release() {

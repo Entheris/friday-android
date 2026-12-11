@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -15,8 +16,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -44,6 +48,7 @@ import com.friday.assistant.core.brain.GeminiReasoningEngine
 import com.friday.assistant.core.brain.OpenAiCompatibleReasoningEngine
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
+import com.friday.assistant.core.common.ThemePreset
 import com.friday.assistant.core.common.VoiceEngineMode
 import com.friday.assistant.core.common.VoiceLockStrictness
 import com.friday.assistant.core.memory.SecretKeys
@@ -58,6 +63,7 @@ fun SettingsDiagnosticsScreen(
     onSaveSecret: (String, String) -> Unit,
     onClearSecret: (String) -> Unit,
     onTestConnection: () -> Unit,
+    onTestTwitch: () -> Unit,
     onFetchModels: () -> Unit,
     onTestVoice: () -> Unit,
     onEnrollWakeWord: () -> Unit,
@@ -86,6 +92,41 @@ fun SettingsDiagnosticsScreen(
         contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // 0. Live Appearance & Theme Switcher
+        item {
+            SettingsCard(title = "Appearance & Theme", accent = FridayColors.Accent) {
+                Text(
+                    "Switch FRIDAY's colorway instantly across the Neural Core HUD, glass cards, and briefing views.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = FridayColors.TextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    ThemePreset.entries.forEach { preset ->
+                        val swatch = when (preset) {
+                            ThemePreset.CYBER_VIOLET -> Color(0xFFA78BFA)
+                            ThemePreset.ARC_CYAN -> Color(0xFF38BDF8)
+                            ThemePreset.LIQUID_TITANIUM -> Color(0xFFE2E8F0)
+                            ThemePreset.CRIMSON_TECH -> Color(0xFFFB7185)
+                            ThemePreset.EMERALD_MATRIX -> Color(0xFF34D399)
+                        }
+                        FilterChip(
+                            selected = uiState.settings.themePreset == preset,
+                            onClick = { onUpdateSettings { it.copy(themePreset = preset) } },
+                            leadingIcon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(swatch),
+                                )
+                            },
+                            label = { Text(preset.label) },
+                        )
+                    }
+                }
+            }
+        }
+
         // 1. Natural FRIDAY Voice Pack
         item {
             SettingsCard(title = "Voice & Persona", accent = FridayColors.Accent) {
@@ -157,7 +198,7 @@ fun SettingsDiagnosticsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Button(
                         onClick = onTestVoice,
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                         shape = RoundedCornerShape(14.dp),
                     ) { Text("Preview Voice") }
                     if (uiState.activeVoiceStatus.isNotBlank()) {
@@ -238,7 +279,7 @@ fun SettingsDiagnosticsScreen(
                     Button(
                         onClick = onEnrollOwnerVoice,
                         enabled = !uiState.isRecordingOwnerVoice,
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                         shape = RoundedCornerShape(14.dp),
                     ) { Text(if (uiState.isRecordingOwnerVoice) "Listening…" else "Record Sample") }
 
@@ -330,7 +371,7 @@ fun SettingsDiagnosticsScreen(
                                         geminiKeyDraft = ""
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                                 shape = RoundedCornerShape(14.dp),
                             ) { Text("Save Key") }
                             if (uiState.hasGeminiKey) {
@@ -411,7 +452,7 @@ fun SettingsDiagnosticsScreen(
                                         openAiKeyDraft = ""
                                     }
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                                 shape = RoundedCornerShape(14.dp),
                             ) { Text("Save Key") }
                             if (uiState.hasOpenAiKey) {
@@ -512,7 +553,11 @@ fun SettingsDiagnosticsScreen(
                 )
 
                 Text(
-                    text = if (uiState.hasTwitchCreds) "Twitch: credentials saved" else "Twitch: optional credentials",
+                    text = if (uiState.hasTwitchCreds) {
+                        "Twitch: credentials saved · Confidential auto-refresh ready"
+                    } else {
+                        "Twitch: paste Client ID + Client Secret (click 'New Secret' on dev.twitch.tv)"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = if (uiState.hasTwitchCreds) FridayColors.Emerald else FridayColors.TextMuted,
                 )
@@ -526,22 +571,36 @@ fun SettingsDiagnosticsScreen(
                 OutlinedTextField(
                     value = twitchTokenDraft,
                     onValueChange = { twitchTokenDraft = it },
-                    label = { Text("Twitch Client Secret or OAuth Token") },
+                    label = { Text("Twitch Client Secret (auto-refreshed) or OAuth Token") },
                     visualTransformation = PasswordVisualTransformation(),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                if (twitchClientDraft.isNotBlank() || twitchTokenDraft.isNotBlank()) {
-                    Button(
-                        onClick = {
-                            if (twitchClientDraft.isNotBlank()) onSaveSecret(SecretKeys.TWITCH_CLIENT_ID, twitchClientDraft)
-                            if (twitchTokenDraft.isNotBlank()) onSaveSecret(SecretKeys.TWITCH_ACCESS_TOKEN, twitchTokenDraft)
-                            twitchClientDraft = ""
-                            twitchTokenDraft = ""
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.HudElevated, contentColor = FridayColors.Accent),
-                        shape = RoundedCornerShape(14.dp),
-                    ) { Text("Save Twitch Credentials") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (twitchClientDraft.isNotBlank() || twitchTokenDraft.isNotBlank()) {
+                        Button(
+                            onClick = {
+                                if (twitchClientDraft.isNotBlank()) onSaveSecret(SecretKeys.TWITCH_CLIENT_ID, twitchClientDraft)
+                                if (twitchTokenDraft.isNotBlank()) onSaveSecret(SecretKeys.TWITCH_ACCESS_TOKEN, twitchTokenDraft)
+                                twitchClientDraft = ""
+                                twitchTokenDraft = ""
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
+                            shape = RoundedCornerShape(14.dp),
+                        ) { Text("Save Twitch") }
+                    }
+                    if (uiState.hasTwitchCreds) {
+                        OutlinedButton(onClick = onTestTwitch, shape = RoundedCornerShape(14.dp)) {
+                            Text("Test Twitch", color = FridayColors.AccentSoft)
+                        }
+                    }
+                }
+                if (uiState.twitchTestStatus.isNotBlank()) {
+                    Text(
+                        text = uiState.twitchTestStatus,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (uiState.twitchTestStatus.startsWith("OK")) FridayColors.Emerald else FridayColors.Crimson,
+                    )
                 }
 
                 OutlinedTextField(
@@ -601,7 +660,7 @@ fun SettingsDiagnosticsScreen(
                             cm?.setPrimaryClip(ClipData.newPlainText("FRIDAY Logs", text))
                             logsCopiedNotice = true
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                         shape = RoundedCornerShape(14.dp),
                     ) { Text(if (logsCopiedNotice) "Copied" else "Copy Logs") }
                     OutlinedButton(onClick = onShareDiagnostics, shape = RoundedCornerShape(14.dp)) {

@@ -4,69 +4,158 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.friday.assistant.core.common.ThemePreset
+
+data class FridayPalette(
+    val voidBlack: Color,
+    val hudSurface: Color,
+    val hudCard: Color,
+    val hudElevated: Color,
+    val hudBorder: Color,
+    val accent: Color,
+    val accentSecondary: Color,
+    val accentSoft: Color,
+    val accentDim: Color,
+    val onAccent: Color,
+    val glassFill: Color,
+    val glassBorder: Color,
+    val ambientGlow: Color,
+)
+
+private fun paletteFor(preset: ThemePreset): FridayPalette = when (preset) {
+    ThemePreset.CYBER_VIOLET -> FridayPalette(
+        voidBlack = Color(0xFF05050B),
+        hudSurface = Color(0xFF0C0C18),
+        hudCard = Color(0xFF131325),
+        hudElevated = Color(0xFF1C1C36),
+        hudBorder = Color(0xFF2B2A4D),
+        accent = Color(0xFFA78BFA),
+        accentSecondary = Color(0xFF6366F1),
+        accentSoft = Color(0xFFE0E7FF),
+        accentDim = Color(0xFF211C42),
+        onAccent = Color(0xFF0B071A),
+        glassFill = Color(0xCC121226),
+        glassBorder = Color(0x55A78BFA),
+        ambientGlow = Color(0xFF7C3AED),
+    )
+
+    ThemePreset.ARC_CYAN -> FridayPalette(
+        voidBlack = Color(0xFF040812),
+        hudSurface = Color(0xFF0A1222),
+        hudCard = Color(0xFF101B30),
+        hudElevated = Color(0xFF172744),
+        hudBorder = Color(0xFF23395B),
+        accent = Color(0xFF38BDF8),
+        accentSecondary = Color(0xFF06B6D4),
+        accentSoft = Color(0xFFE0F2FE),
+        accentDim = Color(0xFF0D2840),
+        onAccent = Color(0xFF03131F),
+        glassFill = Color(0xCC0D182C),
+        glassBorder = Color(0x5538BDF8),
+        ambientGlow = Color(0xFF0284C7),
+    )
+
+    ThemePreset.LIQUID_TITANIUM -> FridayPalette(
+        voidBlack = Color(0xFF050608),
+        hudSurface = Color(0xFF0E1014),
+        hudCard = Color(0xFF151820),
+        hudElevated = Color(0xFF202530),
+        hudBorder = Color(0xFF2E3442),
+        accent = Color(0xFFE2E8F0),
+        accentSecondary = Color(0xFF94A3B8),
+        accentSoft = Color(0xFFFFFFFF),
+        accentDim = Color(0xFF232834),
+        onAccent = Color(0xFF080A0F),
+        glassFill = Color(0xCC141820),
+        glassBorder = Color(0x4DE2E8F0),
+        ambientGlow = Color(0xFF64748B),
+    )
+
+    ThemePreset.CRIMSON_TECH -> FridayPalette(
+        voidBlack = Color(0xFF090407),
+        hudSurface = Color(0xFF140A0F),
+        hudCard = Color(0xFF1D0E16),
+        hudElevated = Color(0xFF2B1520),
+        hudBorder = Color(0xFF432030),
+        accent = Color(0xFFFB7185),
+        accentSecondary = Color(0xFFE11D48),
+        accentSoft = Color(0xFFFFE4E6),
+        accentDim = Color(0xFF351320),
+        onAccent = Color(0xFF1C040A),
+        glassFill = Color(0xCC1B0D15),
+        glassBorder = Color(0x55FB7185),
+        ambientGlow = Color(0xFFE11D48),
+    )
+
+    ThemePreset.EMERALD_MATRIX -> FridayPalette(
+        voidBlack = Color(0xFF040A08),
+        hudSurface = Color(0xFF0A1612),
+        hudCard = Color(0xFF10211C),
+        hudElevated = Color(0xFF173028),
+        hudBorder = Color(0xFF22473B),
+        accent = Color(0xFF34D399),
+        accentSecondary = Color(0xFF0D9488),
+        accentSoft = Color(0xFFD1FAE5),
+        accentDim = Color(0xFF103227),
+        onAccent = Color(0xFF031710),
+        glassFill = Color(0xCC0E1F19),
+        glassBorder = Color(0x5534D399),
+        ambientGlow = Color(0xFF059669),
+    )
+}
 
 /**
- * Modernized minimalist OLED colorway: Deep Carbon Graphite + Luminous Warm Stark Amber / Champagne Gold.
+ * Live reactive OLED colorway tokens. Updating [activePalette] recomposes the entire app cleanly in 1 frame.
  */
 object FridayColors {
-    val VoidBlack = Color(0xFF070709)
-    val HudSurface = Color(0xFF0E0E12)
-    val HudCard = Color(0xFF141419)
-    val HudElevated = Color(0xFF1C1C23)
-    val HudBorder = Color(0xFF25252E)
+    var activePalette by mutableStateOf(paletteFor(ThemePreset.CYBER_VIOLET))
+        internal set
 
-    // Primary luminous warm amber / champagne gold accent (Stark / FRIDAY aesthetic)
-    val Accent = Color(0xFFF5A524)
-    val AccentSoft = Color(0xFFFDE68A)
-    val AccentDim = Color(0xFF2A2112)
+    val VoidBlack: Color get() = activePalette.voidBlack
+    val HudSurface: Color get() = activePalette.hudSurface
+    val HudCard: Color get() = activePalette.hudCard
+    val HudElevated: Color get() = activePalette.hudElevated
+    val HudBorder: Color get() = activePalette.hudBorder
 
-    // Compatibility aliases so shared components stay crisp and uniform
-    val CyanGlow = Accent
-    val CyanSoft = AccentSoft
-    val CyanDim = AccentDim
+    val Accent: Color get() = activePalette.accent
+    val AccentSecondary: Color get() = activePalette.accentSecondary
+    val AccentSoft: Color get() = activePalette.accentSoft
+    val AccentDim: Color get() = activePalette.accentDim
+    val OnAccent: Color get() = activePalette.onAccent
+    val GlassFill: Color get() = activePalette.glassFill
+    val GlassBorder: Color get() = activePalette.glassBorder
+    val AmbientGlow: Color get() = activePalette.ambientGlow
 
-    val TextPrimary = Color(0xFFF4F4F6)
-    val TextSecondary = Color(0xFF9C9CA8)
-    val TextMuted = Color(0xFF636370)
+    // Compatibility aliases so shared components stay uniform across all themes
+    val CyanGlow: Color get() = activePalette.accent
+    val CyanSoft: Color get() = activePalette.accentSoft
+    val CyanDim: Color get() = activePalette.accentDim
+
+    val TextPrimary = Color(0xFFF5F6FA)
+    val TextSecondary = Color(0xFFA2A6BE)
+    val TextMuted = Color(0xFF6B708A)
     val Emerald = Color(0xFF34D399)
     val Amber = Color(0xFFFBBF24)
     val Crimson = Color(0xFFFB7185)
 }
 
-private val FridayDarkScheme = darkColorScheme(
-    primary = FridayColors.Accent,
-    onPrimary = Color(0xFF140D02),
-    primaryContainer = FridayColors.AccentDim,
-    onPrimaryContainer = FridayColors.AccentSoft,
-    secondary = FridayColors.AccentSoft,
-    onSecondary = Color(0xFF140D02),
-    secondaryContainer = FridayColors.AccentDim,
-    onSecondaryContainer = FridayColors.AccentSoft,
-    background = FridayColors.VoidBlack,
-    onBackground = FridayColors.TextPrimary,
-    surface = FridayColors.HudSurface,
-    onSurface = FridayColors.TextPrimary,
-    surfaceVariant = FridayColors.HudCard,
-    onSurfaceVariant = FridayColors.TextSecondary,
-    outline = FridayColors.HudBorder,
-    error = FridayColors.Crimson,
-    onError = Color(0xFF1C0409),
-)
-
 private val FridayTypography = Typography(
     headlineSmall = TextStyle(
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 22.sp,
         lineHeight = 28.sp,
         letterSpacing = (-0.4).sp,
     ),
     titleMedium = TextStyle(
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 15.sp,
         lineHeight = 21.sp,
         letterSpacing = (-0.1).sp,
@@ -84,20 +173,46 @@ private val FridayTypography = Typography(
     labelMedium = TextStyle(
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        letterSpacing = 0.2.sp,
+        letterSpacing = 0.25.sp,
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
-        letterSpacing = 0.3.sp,
+        letterSpacing = 0.35.sp,
     ),
 )
 
 @Composable
-fun FridayTheme(content: @Composable () -> Unit) {
+fun FridayTheme(
+    preset: ThemePreset = ThemePreset.CYBER_VIOLET,
+    content: @Composable () -> Unit,
+) {
+    val palette = paletteFor(preset)
+    if (FridayColors.activePalette != palette) {
+        FridayColors.activePalette = palette
+    }
+    val scheme = darkColorScheme(
+        primary = palette.accent,
+        onPrimary = palette.onAccent,
+        primaryContainer = palette.accentDim,
+        onPrimaryContainer = palette.accentSoft,
+        secondary = palette.accentSecondary,
+        onSecondary = palette.onAccent,
+        secondaryContainer = palette.accentDim,
+        onSecondaryContainer = palette.accentSoft,
+        background = palette.voidBlack,
+        onBackground = FridayColors.TextPrimary,
+        surface = palette.hudSurface,
+        onSurface = FridayColors.TextPrimary,
+        surfaceVariant = palette.hudCard,
+        onSurfaceVariant = FridayColors.TextSecondary,
+        outline = palette.hudBorder,
+        error = FridayColors.Crimson,
+        onError = Color(0xFF1C0409),
+    )
     MaterialTheme(
-        colorScheme = FridayDarkScheme,
+        colorScheme = scheme,
         typography = FridayTypography,
         content = content,
     )

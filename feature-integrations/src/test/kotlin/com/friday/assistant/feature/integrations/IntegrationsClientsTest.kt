@@ -211,6 +211,8 @@ class IntegrationsClientsTest {
             apiKeyProvider = { null },
             publicUpcomingFallbackUrl = "",
             publicResultsFallbackUrl = "",
+            gameVersionUrl = "",
+            vlrNewsRssUrl = "",
         )
         assertTrue(unconfigured.fetchMatches("Sentinels").exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
 
@@ -259,16 +261,96 @@ class IntegrationsClientsTest {
                 apiKeyProvider = { "HDEV-test-key" },
                 publicUpcomingFallbackUrl = server.url("/vlr/upcoming").toString(),
                 publicResultsFallbackUrl = server.url("/vlr/results").toString(),
+                gameVersionUrl = "",
+                vlrNewsRssUrl = "",
             )
-            val ok = client.fetchMatches("Paper Rex")
+            val ok = client.fetchMatches("Paper Rex", focus = "matches")
             assertTrue(ok.isSuccess)
             assertTrue(ok.getOrThrow().contains("Paper Rex 2 - 1 DRX | VCT Pacific | completed"))
 
-            val fallback = client.fetchMatches("")
+            val fallback = client.fetchMatches("", focus = "matches")
             assertTrue("Expected VLR fallback success: ${fallback.exceptionOrNull()}", fallback.isSuccess)
             val text = fallback.getOrThrow()
             assertTrue(text.contains("FNATIC vs G2 Esports"))
             assertTrue(text.contains("Paper Rex 2 - 1 Gen.G"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `valorant client fetches live patch version and vlr news updates without api key`() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/version") -> MockResponse().setResponseCode(200).setBody(
+                    """{"status":200,"data":{"version":"10.04.00","branch":"release-10.04","buildDate":"2026-12-10T10:00:00Z"}}""",
+                )
+                request.path.orEmpty().contains("/rss") -> MockResponse().setResponseCode(200).setBody(
+                    """<?xml version="1.0"?><rss version="2.0"><channel><item><title>Valorant Patch 10.04 Agent Balance Changes</title></item></channel></rss>""",
+                )
+                else -> MockResponse().setResponseCode(200).setBody("""{"data":{"segments":[]}}""")
+            }
+        }
+        server.start()
+        try {
+            val client = ValorantEsportsClient(
+                endpointUrlProvider = { "" },
+                apiKeyProvider = { null },
+                publicUpcomingFallbackUrl = server.url("/upcoming").toString(),
+                publicResultsFallbackUrl = "",
+                gameVersionUrl = server.url("/version").toString(),
+                vlrNewsRssUrl = server.url("/rss").toString(),
+            )
+            val res = client.fetchMatches(focus = "updates")
+            assertTrue(res.isSuccess)
+            val body = res.getOrThrow()
+            assertTrue(body.contains("v10.04.00"))
+            assertTrue(body.contains("Valorant Patch 10.04 Agent Balance Changes"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `gaming community client aggregates steam ph deals, gamerpower free drops, and gaming rss`() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/steam") -> MockResponse().setResponseCode(200).setBody(
+                    """
+                    {
+                      "specials": {"items": [{"name":"Cyberpunk 2077","discount_percent":55,"final_price":116955,"currency":"PHP"}]},
+                      "top_sellers": {"items": [{"name":"Helldivers 2","discount_percent":20,"final_price":159900,"currency":"PHP"}]}
+                    }
+                    """.trimIndent(),
+                )
+                request.path.orEmpty().contains("/giveaways") -> MockResponse().setResponseCode(200).setBody(
+                    """[{"title":"Vampire Survivors (PC) Free Giveaway","platforms":"PC, Epic Games Store","worth":"$4.99","type":"Game"}]""",
+                )
+                request.path.orEmpty().contains("/ign") -> MockResponse().setResponseCode(200).setBody(
+                    """<?xml version="1.0"?><rss version="2.0"><channel><item><title>GTA 6 Trailer 2 Breaks Records</title><description>Massive hype.</description></item></channel></rss>""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = GamingCommunityClient(
+                steamFeaturedUrl = server.url("/steam").toString(),
+                gamerPowerUrl = server.url("/giveaways").toString(),
+                gamingRssFeeds = listOf(server.url("/ign").toString()),
+            )
+            val snap = client.fetchSnapshot()
+            assertEquals(1, snap.headlines.size)
+            assertEquals("IGN", snap.headlines.single().source)
+            assertEquals(1, snap.freeDrops.size)
+            assertEquals(2, snap.steamHighlights.size)
+            val brief = snap.toBriefingText()
+            assertTrue(brief.contains("GTA 6 Trailer 2"))
+            assertTrue(brief.contains("Vampire Survivors"))
+            assertTrue(brief.contains("Cyberpunk 2077"))
+            assertTrue(brief.contains("₱1170"))
         } finally {
             server.shutdown()
         }

@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
@@ -33,11 +34,13 @@ import androidx.compose.ui.unit.dp
 import com.friday.assistant.core.common.AssistantState
 import com.friday.assistant.ui.theme.FridayColors
 import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * Minimalist Stark/FRIDAY luminous orbital visualizer in Warm Amber & Champagne Gold.
- * Sculpted 5-filament wave floating inside a delicate ambient halo; tap to speak or interrupt.
+ * Living Holographic Neural Core visualizer.
+ * Layered luminous nebula aura, counter-rotating holographic telemetry rings, frosted energy core sphere,
+ * and 7 live audio-reactive plasma filaments that dance to FRIDAY's voice and your microphone.
  */
 @Composable
 fun FridayVisualizer(
@@ -45,39 +48,68 @@ fun FridayVisualizer(
     amplitude: Float,
     onTap: () -> Unit,
     modifier: Modifier = Modifier,
-    sizeDp: Dp = 156.dp,
+    sizeDp: Dp = 196.dp,
 ) {
-    val transition = rememberInfiniteTransition(label = "friday_orbital")
+    val transition = rememberInfiniteTransition(label = "friday_neural_core")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2 * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
         label = "phase",
     )
-    val orbitDeg by transition.animateFloat(
+    val outerOrbitDeg by transition.animateFloat(
         initialValue = 0f,
         targetValue = 360f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3600, easing = LinearEasing),
+            animation = tween(durationMillis = 12000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "orbit",
+        label = "outer_orbit",
+    )
+    val innerOrbitDeg by transition.animateFloat(
+        initialValue = 360f,
+        targetValue = 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 7200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "inner_orbit",
+    )
+    val fastScanDeg by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 2400, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "fast_scan",
     )
 
     val smoothAmp by animateFloatAsState(
         targetValue = amplitude.coerceIn(0f, 1f),
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 300f),
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 320f),
         label = "amp",
     )
 
-    val coreColor = when (state) {
+    val accent = FridayColors.Accent
+    val accentSecondary = FridayColors.AccentSecondary
+    val accentSoft = FridayColors.AccentSoft
+    val ambientGlow = FridayColors.AmbientGlow
+    val coreSurface = FridayColors.HudSurface
+
+    val primaryColor = when (state) {
         AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
         AssistantState.ERROR -> FridayColors.Crimson
-        AssistantState.LISTENING -> FridayColors.AccentSoft
-        else -> FridayColors.Accent
+        AssistantState.LISTENING -> accentSoft
+        else -> accent
+    }
+    val secondaryColor = when (state) {
+        AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber.copy(alpha = 0.7f)
+        AssistantState.ERROR -> FridayColors.Crimson.copy(alpha = 0.7f)
+        else -> accentSecondary
     }
 
     val stateDesc = when (state) {
@@ -103,16 +135,18 @@ fun FridayVisualizer(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
-            val baseRadius = size.minDimension * 0.44f
+            val dim = size.minDimension
             val breathe = ((sin(phase) + 1f) * 0.5f)
+            val isActive = state != AssistantState.IDLE
 
-            // Soft radial warm ambient aura
-            val auraRadius = size.minDimension * (0.48f + smoothAmp * 0.14f + breathe * 0.03f)
+            // 1. Deep multi-stop holographic nebula aura
+            val auraRadius = dim * (0.49f + smoothAmp * 0.08f + breathe * 0.025f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(
-                        coreColor.copy(alpha = if (state == AssistantState.IDLE) 0.16f else 0.30f),
-                        coreColor.copy(alpha = 0.04f),
+                        primaryColor.copy(alpha = if (isActive) 0.36f else 0.22f),
+                        ambientGlow.copy(alpha = if (isActive) 0.18f else 0.10f),
+                        secondaryColor.copy(alpha = 0.04f),
                         Color.Transparent,
                     ),
                     center = Offset(cx, cy),
@@ -122,68 +156,123 @@ fun FridayVisualizer(
                 center = Offset(cx, cy),
             )
 
-            // Whisper-thin outer precision ring
+            // 2. Outer rotating dual telemetry arcs
+            val outerR = dim * 0.44f
+            val outerRect = Size(outerR * 2f, outerR * 2f)
+            val outerTopLeft = Offset(cx - outerR, cy - outerR)
             drawCircle(
-                color = coreColor.copy(alpha = if (state == AssistantState.IDLE) 0.16f else 0.28f),
-                radius = baseRadius,
+                color = primaryColor.copy(alpha = 0.14f),
+                radius = outerR,
                 center = Offset(cx, cy),
-                style = Stroke(width = 1.dp.toPx()),
+                style = Stroke(width = 0.9.dp.toPx()),
+            )
+            drawArc(
+                brush = Brush.sweepGradient(
+                    colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.78f), accentSoft.copy(alpha = 0.92f), Color.Transparent),
+                    center = Offset(cx, cy),
+                ),
+                startAngle = if (isActive) fastScanDeg else outerOrbitDeg,
+                sweepAngle = if (state == AssistantState.THINKING) 145f else 84f,
+                useCenter = false,
+                topLeft = outerTopLeft,
+                size = outerRect,
+                style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
+            )
+            drawArc(
+                color = secondaryColor.copy(alpha = if (isActive) 0.65f else 0.35f),
+                startAngle = (if (isActive) fastScanDeg else outerOrbitDeg) + 180f,
+                sweepAngle = 56f,
+                useCenter = false,
+                topLeft = outerTopLeft,
+                size = outerRect,
+                style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round),
             )
 
-            // Rotating arc segment during active states (Thinking / Listening / Speaking)
-            if (state != AssistantState.IDLE) {
-                val arcRadius = baseRadius * 0.88f
-                val arcRect = Size(arcRadius * 2f, arcRadius * 2f)
-                val arcTopLeft = Offset(cx - arcRadius, cy - arcRadius)
-                drawArc(
-                    brush = Brush.sweepGradient(
-                        colors = listOf(Color.Transparent, coreColor.copy(alpha = 0.85f), Color.Transparent),
-                        center = Offset(cx, cy),
-                    ),
-                    startAngle = orbitDeg,
-                    sweepAngle = if (state == AssistantState.THINKING) 140f else 90f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcRect,
-                    style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                )
-            }
+            // 3. Counter-rotating precision dashed orbital ring + glowing orbital nodes
+            val midR = dim * 0.375f
+            drawCircle(
+                color = accentSoft.copy(alpha = if (isActive) 0.34f else 0.18f),
+                radius = midR,
+                center = Offset(cx, cy),
+                style = Stroke(
+                    width = 1.dp.toPx(),
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(dim * 0.025f, dim * 0.045f), innerOrbitDeg),
+                ),
+            )
+            val nodeAngleRad = Math.toRadians(innerOrbitDeg.toDouble())
+            val nodeX = cx + (midR * cos(nodeAngleRad)).toFloat()
+            val nodeY = cy + (midR * sin(nodeAngleRad)).toFloat()
+            drawCircle(
+                color = accentSoft.copy(alpha = 0.9f),
+                radius = (dim * 0.016f).coerceIn(2.dp.toPx(), 3.2.dp.toPx()),
+                center = Offset(nodeX, nodeY),
+            )
 
-            // 5 ultra-clean vertical champagne-gold filaments
-            val barCount = 5
-            val barWidth = (size.minDimension * 0.052f).coerceIn(5.dp.toPx(), 8.dp.toPx())
-            val spacing = barWidth * 1.15f
+            // 4. Inner smoked frosted-glass neural sphere
+            val sphereR = dim * 0.315f
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        secondaryColor.copy(alpha = if (isActive) 0.32f else 0.18f),
+                        coreSurface.copy(alpha = 0.92f),
+                        coreSurface.copy(alpha = 0.96f),
+                    ),
+                    center = Offset(cx, cy - sphereR * 0.25f),
+                    radius = sphereR * 1.25f,
+                ),
+                radius = sphereR,
+                center = Offset(cx, cy),
+            )
+            drawCircle(
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        accentSoft.copy(alpha = if (isActive) 0.55f else 0.28f),
+                        primaryColor.copy(alpha = 0.25f),
+                        secondaryColor.copy(alpha = 0.40f),
+                    ),
+                    start = Offset(cx - sphereR, cy - sphereR),
+                    end = Offset(cx + sphereR, cy + sphereR),
+                ),
+                radius = sphereR,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.25.dp.toPx()),
+            )
+
+            // 5. Seven luminous ice-violet plasma filaments reacting live to voice/audio
+            val barCount = 7
+            val barWidth = (dim * 0.030f).coerceIn(3.dp.toPx(), 5.5.dp.toPx())
+            val spacing = barWidth * 1.1f
             val totalWidth = barCount * barWidth + (barCount - 1) * spacing
             val startX = cx - totalWidth / 2f
-            val minH = barWidth * 1.4f
-            val maxH = size.minDimension * 0.44f
-            val weights = floatArrayOf(0.52f, 0.82f, 1.0f, 0.82f, 0.52f)
+            val minH = barWidth * 1.6f
+            val maxH = sphereR * 1.25f
+            val weights = floatArrayOf(0.36f, 0.62f, 0.86f, 1.0f, 0.86f, 0.62f, 0.36f)
 
             for (i in 0 until barCount) {
-                val p = phase + i * 0.65f
+                val p = phase + i * 0.58f
                 val factor = when (state) {
                     AssistantState.IDLE -> {
-                        val b = ((sin(p * 0.8f) + 1f) * 0.5f)
-                        0.08f + b * 0.14f * weights[i]
+                        val b = ((sin(p * 0.9f) + 1f) * 0.5f)
+                        0.10f + b * 0.20f * weights[i]
                     }
                     AssistantState.THINKING -> {
-                        val wave = ((sin(phase * 2.4f - i * 0.85f) + 1f) * 0.5f)
-                        0.15f + wave * 0.56f * weights[i]
+                        val wave = ((sin(phase * 2.7f - i * 0.72f) + 1f) * 0.5f)
+                        0.16f + wave * 0.64f * weights[i]
                     }
                     AssistantState.LISTENING -> {
-                        val ripple = ((sin(p * 2.5f) + 1f) * 0.5f)
-                        (0.16f + (smoothAmp * 0.72f + ripple * 0.22f) * weights[i]).coerceIn(0.14f, 1f)
+                        val ripple = ((sin(p * 2.6f) + 1f) * 0.5f)
+                        (0.18f + (smoothAmp * 0.74f + ripple * 0.24f) * weights[i]).coerceIn(0.14f, 1f)
                     }
                     AssistantState.SPEAKING -> {
-                        val cadence = ((sin(p * 2.1f) + 1f) * 0.5f)
-                        (0.18f + (smoothAmp * 0.65f + cadence * 0.28f) * weights[i]).coerceIn(0.16f, 1f)
+                        val cadence = ((sin(p * 2.2f) + 1f) * 0.5f)
+                        (0.20f + (smoothAmp * 0.68f + cadence * 0.28f) * weights[i]).coerceIn(0.16f, 1f)
                     }
                     AssistantState.AWAITING_CONFIRMATION -> {
-                        val pulse = ((sin(phase * 1.5f) + 1f) * 0.5f)
-                        0.20f + pulse * 0.35f * weights[i]
+                        val pulse = ((sin(phase * 1.6f) + 1f) * 0.5f)
+                        0.22f + pulse * 0.38f * weights[i]
                     }
                     AssistantState.ERROR -> {
-                        if (i == 2) 0.32f else 0.10f
+                        if (i == 3) 0.38f else 0.10f
                     }
                 }
 
@@ -195,8 +284,9 @@ fun FridayVisualizer(
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            FridayColors.AccentSoft.copy(alpha = 0.96f),
-                            coreColor.copy(alpha = 0.88f),
+                            accentSoft.copy(alpha = 0.98f),
+                            primaryColor.copy(alpha = 0.92f),
+                            secondaryColor.copy(alpha = 0.85f),
                         ),
                         startY = topY,
                         endY = topY + h,

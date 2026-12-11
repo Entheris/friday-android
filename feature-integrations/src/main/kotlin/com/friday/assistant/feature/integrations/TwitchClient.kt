@@ -34,7 +34,12 @@ class TwitchClient(
     @Volatile
     private var cachedTokenKeyHash: Int = 0
 
-    suspend fun checkStreamOrTopLive(channelLogin: String = ""): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun testConnection(): Result<String> = checkStreamOrTopLive("").map { summary ->
+        val firstLine = summary.lineSequence().drop(1).firstOrNull()?.removePrefix("- ") ?: "Connected"
+        "Twitch Helix connected! Live right now: $firstLine"
+    }
+
+    suspend fun checkStreamOrTopLive(channelLogin: String = "", gameName: String = ""): Result<String> = withContext(Dispatchers.IO) {
         val clientId = clientIdProvider()?.trim().orEmpty()
         val rawTokenOrSecret = accessTokenProvider()?.trim().orEmpty()
         if (clientId.isEmpty() || rawTokenOrSecret.isEmpty()) {
@@ -52,7 +57,7 @@ class TwitchClient(
         }
 
         val initialToken = cachedAppToken ?: rawTokenOrSecret
-        val firstAttempt = queryStreams(clientId, initialToken, channelLogin)
+        val firstAttempt = queryStreams(clientId, initialToken, channelLogin, gameName)
 
         // If Twitch returns HTTP 401, the user likely entered a Twitch Client Secret (or an expired token).
         // Attempt an automatic OAuth2 client_credentials exchange and retry seamlessly!
@@ -60,12 +65,12 @@ class TwitchClient(
             val minted = exchangeClientCredentials(clientId, rawTokenOrSecret)
             if (minted != null) {
                 cachedAppToken = minted
-                val retry = queryStreams(clientId, minted, channelLogin)
+                val retry = queryStreams(clientId, minted, channelLogin, gameName)
                 return@withContext retry.toResult()
             }
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Twitch rejected the token/secret (HTTP 401 — expired or invalid). Paste your Twitch Client Secret (auto-refreshed) or a fresh OAuth Access Token in Settings.",
+                    "Twitch rejected the token/secret (HTTP 401 — expired or invalid). Click 'New Secret' on your Twitch Console app and paste the Client Secret in Settings -> Voice & AI.",
                 ),
             )
         }
@@ -83,13 +88,20 @@ class TwitchClient(
             else Result.failure(error ?: IllegalStateException("Twitch query failed."))
     }
 
-    private fun queryStreams(clientId: String, token: String, channelLogin: String): StreamsOutcome {
+    private fun queryStreams(clientId: String, token: String, channelLogin: String, gameName: String): StreamsOutcome {
         return try {
             val urlBuilder = "${baseUrl.trimEnd('/')}/streams".toHttpUrl().newBuilder()
             val cleanLogin = channelLogin.trim().lowercase()
+            val cleanGame = gameName.trim()
             if (cleanLogin.isNotEmpty()) {
                 urlBuilder.addQueryParameter("user_login", cleanLogin)
             } else {
+                if (cleanGame.isNotEmpty()) {
+                    val gameId = lookupGameId(clientId, token, cleanGame)
+                    if (gameId != null) {
+                        urlBuilder.addQueryParameter("game_id", gameId)
+                    }
+                }
                 urlBuilder.addQueryParameter("first", "5")
             }
 
@@ -124,8 +136,13 @@ class TwitchClient(
                     }
                     return StreamsOutcome(summary = "No live streams returned by Twitch.")
                 }
+                val header = when {
+                    cleanLogin.isNotEmpty() -> "Twitch channel is LIVE:"
+                    cleanGame.isNotEmpty() -> "Top live Twitch streams for $cleanGame:"
+                    else -> "Top live Twitch streams:"
+                }
                 val text = buildString {
-                    appendLine(if (cleanLogin.isNotEmpty()) "Twitch channel is LIVE:" else "Top live Twitch streams:")
+                    appendLine(header)
                     data.take(5).forEach { el ->
                         val obj = el.jsonObject
                         val user = obj["user_name"]?.jsonPrimitive?.contentOrNull ?: "Unknown"
@@ -141,6 +158,23 @@ class TwitchClient(
             StreamsOutcome(error = t)
         }
     }
+
+    private fun lookupGameId(clientId: String, token: String, gameName: String): String? = runCatching {
+        val url = "${baseUrl.trimEnd('/')}/games".toHttpUrl().newBuilder()
+            .addQueryParameter("name", gameName)
+            .build()
+        val req = Request.Builder()
+            .url(url)
+            .header("Client-Id", clientId)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["data"]
+                ?.jsonArray?.firstOrNull()?.jsonObject?.get("id")?.jsonPrimitive?.contentOrNull
+        }
+    }.getOrNull()
 
     private fun exchangeClientCredentials(clientId: String, clientSecret: String): String? = runCatching {
         val form = FormBody.Builder()

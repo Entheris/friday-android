@@ -120,6 +120,15 @@ data class VisualFrame(
 }
 
 @Serializable
+enum class ThemePreset(val label: String, val subtitle: String) {
+    CYBER_VIOLET("Cyber Violet", "Deep Space & Ice Indigo"),
+    ARC_CYAN("Arc Cyan", "Obsidian & Hologram Blue"),
+    LIQUID_TITANIUM("Liquid Titanium", "Stealth Monochrome Glass"),
+    CRIMSON_TECH("Crimson Tech", "Onyx & Scarlet HUD"),
+    EMERALD_MATRIX("Emerald Matrix", "Deep Black & Neon Teal"),
+}
+
+@Serializable
 enum class VoiceEngineMode(val label: String) {
     GEMINI_NEURAL("Neural (Gemini)"),
     OPENAI_NEURAL("Neural (OpenAI)"),
@@ -171,15 +180,17 @@ data class AssistantSettings(
     val ttsSpeechRate: Float = 1.02f,
     val ttsPitch: Float = 1.0f,
     val ttsVoiceName: String = "",
+    val themePreset: ThemePreset = ThemePreset.CYBER_VIOLET,
     val wakeWordEnabled: Boolean = false,
     val wakeWordPhrase: String = "hey friday",
     val ownerVoiceLockEnabled: Boolean = false,
     val voiceLockStrictness: VoiceLockStrictness = VoiceLockStrictness.BALANCED,
-    val optInWeather: Boolean = false,
-    val optInWorldMonitor: Boolean = false,
-    val optInWebSearch: Boolean = false,
+    val optInWeather: Boolean = true,
+    val optInWorldMonitor: Boolean = true,
+    val optInWebSearch: Boolean = true,
     val optInTwitch: Boolean = false,
-    val optInValorant: Boolean = false,
+    val optInValorant: Boolean = true,
+    val optInGamingCommunity: Boolean = true,
     val optInNotifications: Boolean = false,
     val optInWebhooks: Boolean = false,
     val optInLocationForWeather: Boolean = false,
@@ -193,6 +204,7 @@ data class AssistantSettings(
         OptInKeys.WEB_SEARCH to optInWebSearch,
         OptInKeys.TWITCH to optInTwitch,
         OptInKeys.VALORANT to optInValorant,
+        OptInKeys.GAMING_COMMUNITY to optInGamingCommunity,
         OptInKeys.NOTIFICATIONS to optInNotifications,
         OptInKeys.WEBHOOKS to optInWebhooks,
     )
@@ -230,6 +242,7 @@ object OptInKeys {
     const val WEB_SEARCH = "web_search"
     const val TWITCH = "twitch"
     const val VALORANT = "valorant"
+    const val GAMING_COMMUNITY = "gaming_community"
     const val NOTIFICATIONS = "notifications"
     const val WEBHOOKS = "webhooks"
 }

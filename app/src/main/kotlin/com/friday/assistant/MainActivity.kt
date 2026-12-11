@@ -84,7 +84,7 @@ class MainActivity : ComponentActivity() {
                 viewModel.selectTab(FridayTab.HUD)
             }
 
-            FridayTheme {
+            FridayTheme(preset = uiState.settings.themePreset) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -137,6 +137,7 @@ class MainActivity : ComponentActivity() {
                             onSaveSecret = viewModel::saveSecret,
                             onClearSecret = viewModel::clearSecret,
                             onTestConnection = viewModel::testActiveAiProvider,
+                            onTestTwitch = viewModel::testTwitchConnection,
                             onFetchModels = viewModel::fetchAvailableModels,
                             onTestVoice = viewModel::testVoiceSample,
                             onEnrollWakeWord = {

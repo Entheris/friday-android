@@ -2,6 +2,29 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.4.0-alpha.1] — Cyber Violet Living Neural Core HUD, Multi-Theme Engine & Live Gaming/Valorant Hub
+
+### Redesigned UI & Live Theme System
+- **Cyber Violet & Ice Indigo Default Theme + 5 Instant Presets (`FridayTheme.kt`):**
+  - Replaced the amber colorway with a deep space-black + electric violet & ice-indigo palette (`#05050B`, `#A78BFA`, `#6366F1`, `#E0E7FF`), backed by a live reactive theme engine with **5 instant 1-tap presets** in Settings (`Cyber Violet`, `Arc Cyan`, `Liquid Titanium`, `Crimson Tech`, `Emerald Matrix`).
+- **Living Neural Core HUD (`FridayVisualizer.kt`, `HudScreen.kt`):**
+  - Re-engineered FRIDAY's centerpiece into a multi-layered holographic neural core with nebula radial aura, dual rotating telemetry arcs, counter-rotating dashed orbital ring + glowing node, smoked frosted-glass inner sphere, and 7 audio-reactive ice-violet plasma filaments.
+  - Added deep-space radial ambient glow backdrop, frosted smoked-glass conversation cards with vertical luminous accent strips, gradient-bordered floating glass composer dock, and live **Quick-Glance Glass Pills** (auto-warmed Bacolod City weather, Valorant Updates, Gaming & Free Drops, Bacolod News).
+
+### New & Upgraded APIs (Zero-Config Out of the Box)
+- **General Gaming Community Hub (`GamingCommunityClient.kt`):** Zero-key parallel API aggregating **Steam Philippines Featured Categories** (top sellers & PHP `₱` specials), **GamerPower Live Free Games & Giveaways**, and **IGN / PC Gamer / Dexerto** RSS feeds — available both via FRIDAY chat (`gaming_community` tool) and inside **Briefing -> Gaming Hub**.
+- **Valorant Updates & Esports (`ValorantEsportsClient.kt`):** Zero-key parallel client combining live **Riot/Valorant patch version** (`valorant-api.com`), **VLR.gg news & roster headlines**, and **live/upcoming/recent VCT esports matches** (`vlrggapi`), while still honoring optional custom HenrikDev / PandaScore keys.
+- **Twitch Helix Enhancements (`TwitchClient.kt`):** Added game-category live stream lookup (`/helix/games` -> `/helix/streams?game_id=...`), automatic OAuth2 `client_credentials` token minting/refreshing for Confidential apps, and a one-tap **Test Twitch** button in Settings.
+- **Gemini Free-Tier TTS Quota Saver (`VoiceController.kt`):** Uses 1 single Gemini TTS request per reply (doubling effective daily free-tier capacity), removes deprecated `404` TTS model IDs, and falls back smoothly to HD device TTS with clear status feedback if Google's 10/day free TTS quota is reached.
+
+### Verified on Real Hardware (Samsung Galaxy S24, `SM-S921B`, Android 17 / API 37)
+- **Unit tests:** `33` unique JUnit tests passed (`0` failures) across all 9 modules.
+- **Live Galaxy S24 hardware verification (`0` crashes, strict foreground window checks):**
+  - Verified **Cyber Violet Living Neural Core** hero HUD with live auto-fetched `Bacolod City · 27°` Quick-Glance pill.
+  - Verified live **Valorant Updates** delivering Riot patch `13.11.00.6022148`, VLR.gg roster headlines, and Red Bull Home Ground 2026 + Pacific Kickoff match schedules/results.
+  - Verified live **Gaming Community Updates** delivering IGN & PC Gamer headlines, live GamerPower free PC giveaways (`Call of Juarez: Gunslinger`, `Will Glow the Wisp`, `Best Plumber`), and live Steam Philippines PHP deals (`Project Zomboid ₱449 -40%`, `Ace Combat 8 ₱2097 -30%`, `Spyro Reignited ₱240 -90%`).
+  - Verified live **Appearance & Theme** 5-preset switcher and **Briefing Gaming Hub** UI on OLED hardware.
+
 ## [1.3.0-alpha.1] — Studio Neural Voice Packs, Direct Local/Esports Intelligence & UI Polish
 
 ### Added & Upgraded

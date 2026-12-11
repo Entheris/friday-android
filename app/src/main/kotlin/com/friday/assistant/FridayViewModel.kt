@@ -31,8 +31,11 @@ import com.friday.assistant.core.voice.SpeakerVerificationResult
 import com.friday.assistant.core.voice.SpeakerVoiceprintExtractor
 import com.friday.assistant.core.voice.TtsVoiceOption
 import com.friday.assistant.core.voice.WakeWordTemplate
+import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
 import com.friday.assistant.feature.integrations.WeatherReport
 import com.friday.assistant.feature.integrations.WorldMonitorSnapshot
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import com.friday.assistant.feature.notifications.CapturedNotification
 import com.friday.assistant.feature.notifications.NotificationRepository
 import com.friday.assistant.feature.vision.FridayProjectionService
@@ -69,6 +72,7 @@ data class FridayUiState(
     val latestVisualFrame: VisualFrame? = null,
     val recentNotifications: List<CapturedNotification> = emptyList(),
     val worldMonitorSnapshot: WorldMonitorSnapshot? = null,
+    val gamingSnapshot: GamingCommunitySnapshot? = null,
     val latestWeather: WeatherReport? = null,
     val pendingConfirmation: ConfirmationRequest? = null,
     val availableTtsVoices: List<TtsVoiceOption> = emptyList(),
@@ -83,6 +87,7 @@ data class FridayUiState(
     val registeredTools: List<ToolSpec> = emptyList(),
     val telemetryDrawerOpen: Boolean = false,
     val connectionTestStatus: String = "",
+    val twitchTestStatus: String = "",
     val discoveredModels: List<String> = emptyList(),
     val isRefreshingMonitor: Boolean = false,
     val hasGeminiKey: Boolean = false,
@@ -128,6 +133,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         refreshSecretFlags()
         loadPersistedStore()
         observeReactiveStreams()
+
+        // Silently warm live city weather for the Home Quick-Glance pill when weather is enabled
+        if (initialSettings.optInWeather) {
+            viewModelScope.launch {
+                container.refreshWeatherDirect(initialSettings.defaultCity)
+            }
+        }
     }
 
     private fun observeReactiveStreams() {
@@ -221,6 +233,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         viewModelScope.launch {
             container.latestWeather.collect { report ->
                 _uiState.update { it.copy(latestWeather = report) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.latestGamingSnapshot.collect { snap ->
+                _uiState.update { it.copy(gamingSnapshot = snap) }
             }
         }
 
@@ -829,22 +847,24 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- World Monitor & Weather ---
+    // --- World Monitor, Gaming Community & Weather ---
     fun refreshWorldMonitor() {
         val s = container.settingsFlow.value
-        if (!s.optInWorldMonitor && !s.optInWeather) {
+        if (!s.optInWorldMonitor && !s.optInWeather && !s.optInGamingCommunity) {
             _uiState.update {
-                it.copy(bannerMessage = "Enable Weather or World Monitor opt-in switches first to fetch live network feeds.")
+                it.copy(bannerMessage = "Enable Weather, News, or Gaming opt-in switches first to fetch live feeds.")
             }
             return
         }
         viewModelScope.launch {
             _uiState.update { it.copy(isRefreshingMonitor = true) }
-            if (s.optInWorldMonitor) {
-                container.refreshWorldMonitorDirect()
-            }
-            if (s.optInWeather) {
-                container.refreshWeatherDirect(s.defaultCity)
+            coroutineScope {
+                val newsJob = if (s.optInWorldMonitor) async { container.refreshWorldMonitorDirect() } else null
+                val weatherJob = if (s.optInWeather) async { container.refreshWeatherDirect(s.defaultCity) } else null
+                val gamingJob = if (s.optInGamingCommunity) async { container.refreshGamingCommunityDirect() } else null
+                newsJob?.await()
+                weatherJob?.await()
+                gamingJob?.await()
             }
             _uiState.update { it.copy(isRefreshingMonitor = false) }
         }
@@ -931,6 +951,29 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         // Auto-discover active compatible models when an AI API key is saved
         if (secretKey == SecretKeys.GEMINI_API_KEY || secretKey == SecretKeys.OPENAI_API_KEY) {
             fetchAvailableModels()
+        }
+        if (secretKey == SecretKeys.TWITCH_CLIENT_ID || secretKey == SecretKeys.TWITCH_ACCESS_TOKEN) {
+            val hasBoth = container.secretVault.hasSecret(SecretKeys.TWITCH_CLIENT_ID) &&
+                container.secretVault.hasSecret(SecretKeys.TWITCH_ACCESS_TOKEN)
+            if (hasBoth) {
+                updateSettings { it.copy(optInTwitch = true) }
+                testTwitchConnection()
+            }
+        }
+    }
+
+    fun testTwitchConnection() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(twitchTestStatus = "Testing Twitch Helix connection…") }
+            val result = container.twitchClient.testConnection()
+            _uiState.update {
+                it.copy(
+                    twitchTestStatus = result.fold(
+                        onSuccess = { ok -> "OK: $ok" },
+                        onFailure = { err -> "Error: ${err.message}" },
+                    ),
+                )
+            }
         }
     }
 

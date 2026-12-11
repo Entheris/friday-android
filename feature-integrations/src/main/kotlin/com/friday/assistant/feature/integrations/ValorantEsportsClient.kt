@@ -1,6 +1,8 @@
 package com.friday.assistant.feature.integrations
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -12,44 +14,59 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.w3c.dom.Element
+import java.io.ByteArrayInputStream
+import java.util.concurrent.TimeUnit
+import javax.xml.parsers.DocumentBuilderFactory
 
 /**
- * Opt-in Valorant Esports adapter.
- * Connects to the user's configured esports JSON endpoint first (HenrikDev API, PandaScore, or custom VLR mirrors)
- * and gracefully falls back to the open live VLR esports schedule/results feed if no custom API key is configured.
- * Never fabricates live scores or schedules.
+ * Zero-config Valorant Updates & Esports adapter.
+ * Combines:
+ * 1) User-configured esports endpoint (HenrikDev / PandaScore) when set and authorized
+ * 2) Live Valorant game patch/version metadata via valorant-api.com (no key required)
+ * 3) Live Valorant news, patch updates, and roster moves via VLR.gg RSS (no key required)
+ * 4) Live/upcoming/recent VCT esports matches via vlrggapi (no key required)
  */
 class ValorantEsportsClient(
     private val endpointUrlProvider: () -> String,
     private val apiKeyProvider: () -> String?,
     private val publicUpcomingFallbackUrl: String = DEFAULT_PUBLIC_UPCOMING_URL,
     private val publicResultsFallbackUrl: String = DEFAULT_PUBLIC_RESULTS_URL,
-    private val httpClient: OkHttpClient = defaultIntegrationHttpClient(),
+    private val gameVersionUrl: String = DEFAULT_GAME_VERSION_URL,
+    private val vlrNewsRssUrl: String = DEFAULT_VLR_NEWS_RSS_URL,
+    private val httpClient: OkHttpClient = defaultIntegrationHttpClient().newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .build(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetchMatches(teamFilter: String = ""): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun fetchMatches(teamFilter: String = "", focus: String = "all"): Result<String> = withContext(Dispatchers.IO) {
         val rawUrl = endpointUrlProvider().trim()
         val apiKey = apiKeyProvider()?.trim().orEmpty()
+        val cleanFocus = focus.trim().lowercase()
+        val includeUpdates = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("update") || cleanFocus.contains("patch") || cleanFocus.contains("news")
+        val includeMatches = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("match") || cleanFocus.contains("esport") || cleanFocus.contains("vct") || teamFilter.isNotBlank()
 
-        // 1. Try user-configured endpoint first when present (and has a key if HenrikDev requires one)
-        if (rawUrl.isNotEmpty()) {
+        // 1. Try user's custom endpoint first if configured (e.g. HenrikDev with API key)
+        if (rawUrl.isNotEmpty() && includeMatches) {
             val url = normalizeEndpointUrl(rawUrl)
             if (!url.startsWith("https://") && !url.startsWith("http://")) {
                 return@withContext Result.failure(IllegalArgumentException("Valorant endpoint must start with http:// or https://"))
             }
             val customResult = fetchSingleEndpoint(url, apiKey, teamFilter)
-            if (customResult.isSuccess) {
+            if (customResult.isSuccess && !includeUpdates) {
                 return@withContext customResult
             }
-            // If no public fallback is configured (e.g. unit test checking custom error), surface exact custom error
-            if (publicUpcomingFallbackUrl.isBlank()) {
+            if (customResult.isSuccess && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank()) {
+                return@withContext customResult
+            }
+            if (customResult.isFailure && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
                 return@withContext customResult
             }
         }
 
-        // 2. Open live VLR esports fallback (upcoming + recent results, zero API key needed)
-        if (publicUpcomingFallbackUrl.isBlank()) {
+        if (publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException(
                     "Valorant esports feed URL is not configured yet. Add your esports API endpoint in Settings -> Voice & AI.",
@@ -57,40 +74,101 @@ class ValorantEsportsClient(
             )
         }
 
-        val sections = mutableListOf<String>()
-        fetchSingleEndpoint(publicUpcomingFallbackUrl, "", teamFilter).getOrNull()?.let {
-            if (!it.contains("no Valorant matches", ignoreCase = true)) {
+        coroutineScope {
+            val versionDeferred = async {
+                if (includeUpdates && gameVersionUrl.isNotBlank()) runCatching { fetchLiveGameVersion() }.getOrNull() else null
+            }
+            val newsDeferred = async {
+                if (includeUpdates && vlrNewsRssUrl.isNotBlank()) runCatching { fetchVlrNewsHeadlines(teamFilter) }.getOrNull() else null
+            }
+            val upcomingDeferred = async {
+                if (includeMatches && publicUpcomingFallbackUrl.isNotBlank()) fetchSingleEndpoint(publicUpcomingFallbackUrl, "", teamFilter).getOrNull() else null
+            }
+            val resultsDeferred = async {
+                if (includeMatches && publicResultsFallbackUrl.isNotBlank()) fetchSingleEndpoint(publicResultsFallbackUrl, "", teamFilter).getOrNull() else null
+            }
+
+            val sections = mutableListOf<String>()
+            versionDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add(it) }
+            newsDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add("Latest Valorant News & Updates (VLR.gg):\n$it") }
+            upcomingDeferred.await()?.takeIf { !it.contains("no Valorant matches", ignoreCase = true) }?.let {
                 sections.add("Upcoming Valorant Matches:\n$it")
             }
-        }
-        if (publicResultsFallbackUrl.isNotBlank()) {
-            fetchSingleEndpoint(publicResultsFallbackUrl, "", teamFilter).getOrNull()?.let {
-                if (!it.contains("no Valorant matches", ignoreCase = true)) {
-                    sections.add("Recent Valorant Results:\n$it")
-                }
+            resultsDeferred.await()?.takeIf { !it.contains("no Valorant matches", ignoreCase = true) }?.let {
+                sections.add("Recent Valorant Results:\n$it")
+            }
+
+            if (sections.isEmpty()) {
+                Result.failure(
+                    IllegalStateException(
+                        if (teamFilter.isNotBlank()) {
+                            "No live Valorant updates or matches found matching '$teamFilter'."
+                        } else {
+                            "Could not retrieve live Valorant updates right now."
+                        },
+                    ),
+                )
+            } else {
+                Result.success(sections.joinToString("\n\n"))
             }
         }
+    }
 
-        if (sections.isEmpty()) {
-            Result.failure(
-                IllegalStateException(
-                    if (teamFilter.isNotBlank()) {
-                        "No live or recent Valorant matches found matching '$teamFilter'."
-                    } else {
-                        "Could not retrieve live Valorant matches right now."
-                    },
-                ),
-            )
-        } else {
-            Result.success(sections.joinToString("\n\n"))
+    private fun fetchLiveGameVersion(): String {
+        val req = Request.Builder()
+            .url(gameVersionUrl)
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.4")
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return ""
+            val data = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["data"]?.jsonObject ?: return ""
+            val version = data["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val branch = data["branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val buildDate = data["buildDate"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
+            if (version.isBlank()) "" else "Valorant Live Patch/Client: v$version ($branch, build $buildDate)"
         }
+    }
+
+    private fun fetchVlrNewsHeadlines(filterText: String): String {
+        val req = Request.Builder()
+            .url(vlrNewsRssUrl)
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.4")
+            .get()
+            .build()
+        val xmlBytes = httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return ""
+            resp.body?.bytes() ?: ByteArray(0)
+        }
+        if (xmlBytes.isEmpty()) return ""
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            isExpandEntityReferences = false
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
+        }
+        val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+        val items = doc.getElementsByTagName("item")
+        val filter = filterText.trim().lowercase()
+        val lines = mutableListOf<String>()
+        for (i in 0 until minOf(items.length, 10)) {
+            val el = items.item(i) as? Element ?: continue
+            val title = el.getElementsByTagName("title").item(0)?.textContent.orEmpty().trim()
+            if (title.isBlank()) continue
+            if (filter.isEmpty() || title.lowercase().contains(filter)) {
+                lines.add("- $title")
+            }
+            if (lines.size >= 5) break
+        }
+        return lines.joinToString("\n")
     }
 
     private fun fetchSingleEndpoint(url: String, apiKey: String, teamFilter: String): Result<String> = runCatching {
         val reqBuilder = Request.Builder()
             .url(url)
             .header("Accept", "application/json")
-            .header("User-Agent", "FRIDAY-Android-Assistant/1.3")
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.4")
             .get()
         if (apiKey.isNotEmpty()) {
             if (url.contains("henrikdev.xyz", ignoreCase = true)) {
@@ -147,7 +225,6 @@ class ValorantEsportsClient(
     }
 
     private fun summarizeMatchObject(obj: JsonObject): String {
-        // HenrikDev v1 esports schedule shape: { date, state, league: { name }, match: { teams: [{ name, game_wins }] } }
         val henrikTeams = obj["match"]?.jsonObject?.get("teams")?.jsonArray
         if (henrikTeams != null && henrikTeams.size >= 2) {
             val t1 = henrikTeams[0].jsonObject
@@ -174,6 +251,7 @@ class ValorantEsportsClient(
         val status = obj["status"]?.jsonPrimitive?.contentOrNull
             ?: obj["state"]?.jsonPrimitive?.contentOrNull
             ?: obj["time_until_match"]?.jsonPrimitive?.contentOrNull
+            ?: obj["time_completed"]?.jsonPrimitive?.contentOrNull
             ?: ""
         val score1 = obj["score1"]?.jsonPrimitive?.contentOrNull
         val score2 = obj["score2"]?.jsonPrimitive?.contentOrNull
@@ -191,6 +269,8 @@ class ValorantEsportsClient(
     companion object {
         const val DEFAULT_PUBLIC_UPCOMING_URL = "https://vlrggapi.vercel.app/match?q=upcoming"
         const val DEFAULT_PUBLIC_RESULTS_URL = "https://vlrggapi.vercel.app/match?q=results"
+        const val DEFAULT_GAME_VERSION_URL = "https://valorant-api.com/v1/version"
+        const val DEFAULT_VLR_NEWS_RSS_URL = "https://www.vlr.gg/rss"
 
         fun normalizeEndpointUrl(raw: String): String {
             val trimmed = raw.trim().trimEnd('/')

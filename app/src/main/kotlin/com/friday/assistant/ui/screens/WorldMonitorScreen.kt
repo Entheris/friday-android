@@ -73,18 +73,26 @@ fun WorldMonitorScreen(
         cityDraft = uiState.settings.defaultCity
     }
 
-    val allHeadlines = uiState.worldMonitorSnapshot?.headlines.orEmpty()
-    val categories = remember(allHeadlines) {
-        listOf("All") + allHeadlines.map { it.category }.distinct()
+    val allHeadlines = remember(uiState.worldMonitorSnapshot, uiState.gamingSnapshot) {
+        uiState.worldMonitorSnapshot?.headlines.orEmpty() + uiState.gamingSnapshot?.headlines.orEmpty()
+    }
+    val freeDrops = uiState.gamingSnapshot?.freeDrops.orEmpty()
+    val steamHighlights = uiState.gamingSnapshot?.steamHighlights.orEmpty()
+    val categories = remember(allHeadlines, freeDrops, steamHighlights) {
+        val base = allHeadlines.map { it.category }.distinct().toMutableList()
+        if ((freeDrops.isNotEmpty() || steamHighlights.isNotEmpty()) && "Gaming" !in base) {
+            base.add("Gaming")
+        }
+        listOf("All") + base
     }
     val visibleHeadlines = remember(allHeadlines, selectedCategory) {
         if (selectedCategory == "All") allHeadlines else allHeadlines.filter { it.category == selectedCategory }
     }
     val presetCities = listOf("Bacolod City", "Manila", "Cebu City", "Iloilo City", "Davao City", "Tokyo")
-    val feedsEnabled = uiState.settings.optInWorldMonitor || uiState.settings.optInWeather
+    val feedsEnabled = uiState.settings.optInWorldMonitor || uiState.settings.optInWeather || uiState.settings.optInGamingCommunity
 
     LaunchedEffect(feedsEnabled) {
-        if (feedsEnabled && uiState.latestWeather == null && uiState.worldMonitorSnapshot == null && !uiState.isRefreshingMonitor) {
+        if (feedsEnabled && (uiState.worldMonitorSnapshot == null || uiState.gamingSnapshot == null) && !uiState.isRefreshingMonitor) {
             onRefresh()
         }
     }
@@ -154,7 +162,7 @@ fun WorldMonitorScreen(
                                     onToggleWorldMonitorOptIn(true)
                                     onRefresh()
                                 },
-                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
@@ -256,7 +264,7 @@ fun WorldMonitorScreen(
                                             onSelectWeatherCity(cityDraft)
                                             editingCity = false
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = Color(0xFF140D02)),
+                                        colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                                     ) {
                                         Text("Set")
                                     }
@@ -300,6 +308,44 @@ fun WorldMonitorScreen(
                     }
                 }
 
+                // Gaming Community Highlights (Free Game Drops + Steam PH Deals) when viewing Gaming or All
+                if ((selectedCategory == "Gaming" || selectedCategory == "All") && (freeDrops.isNotEmpty() || steamHighlights.isNotEmpty())) {
+                    item {
+                        Surface(
+                            color = FridayColors.GlassFill,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Gaming Hub · Live Drops & Steam PH", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
+                                freeDrops.take(3).forEach { drop ->
+                                    val worth = if (drop.worth.isNotBlank() && drop.worth != "N/A") " · Free (was ${drop.worth})" else " · Free"
+                                    Text(
+                                        text = "FREE · ${drop.title} (${drop.platforms})$worth",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FridayColors.Emerald,
+                                        modifier = Modifier.clickable {
+                                            onAskFridayAboutHeadline("Tell me about the free game giveaway: ${drop.title}")
+                                        },
+                                    )
+                                }
+                                steamHighlights.take(3).forEach { item ->
+                                    val disc = if (item.discountPercent > 0) " (-${item.discountPercent}%)" else ""
+                                    Text(
+                                        text = "${item.section} · ${item.name} — ${item.priceDisplay}$disc",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = FridayColors.AccentSoft,
+                                        modifier = Modifier.clickable {
+                                            onAskFridayAboutHeadline("Tell me about ${item.name} on Steam right now")
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Clean Editorial Headlines
                 if (visibleHeadlines.isEmpty()) {
                     item {
@@ -326,6 +372,7 @@ fun WorldMonitorScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = when (h.category) {
                                             "Bacolod & Negros" -> FridayColors.Emerald
+                                            "Gaming" -> FridayColors.AccentSoft
                                             "Philippines" -> FridayColors.Accent
                                             else -> FridayColors.TextMuted
                                         },
