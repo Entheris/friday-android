@@ -50,6 +50,11 @@ class IntegrationsClientsTest {
         val valRes = valClient.fetchMatches("Sentinels")
         assertTrue(valRes.isFailure)
         assertTrue(valRes.exceptionOrNull()?.message.orEmpty().contains("not configured", ignoreCase = true))
+
+        assertEquals(
+            "https://api.henrikdev.xyz/valorant/v1/esports/schedule",
+            ValorantEsportsClient.normalizeEndpointUrl("https://henrikdev.xyz/"),
+        )
     }
 
     @Test

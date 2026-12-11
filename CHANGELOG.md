@@ -2,6 +2,13 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.2.2-alpha.1] — Live-Verified 503/Timeout Auto-Failover & HenrikDev Valorant Fix
+
+### Fixed (Verified Against Live Galaxy S24 API Logs)
+- **Automatic Gemini Flash Failover on `503`, `429`, `404`, & Timeouts:** Live Galaxy S24 testing revealed `gemini-4-hydrogen` experiencing transient `503` high-demand errors and >45s timeouts. `GeminiReasoningEngine` now uses a 24s initial timeout and automatically fails over across fast, available Flash / Flash-Lite models (`gemini-2.5-flash`, `gemini-3.8-flash`, `gemini-3.1-flash-lite`, `gemini-2.5-flash-lite`), prioritizing Flash models first.
+- **HenrikDev Valorant API Normalization:** Auto-normalizes `https://henrikdev.xyz` to `https://api.henrikdev.xyz/valorant/v1/esports/schedule`, uses HenrikDev's raw `Authorization: <key>` header, and parses `data[].match.teams[]` schedules cleanly.
+- **Settings Auto-Repair:** Automatically repairs legacy `"gemini-4-hydrogen"` default to `"gemini-2.5-flash"` and repairs partial/invalid OpenAI base URLs without touching saved API keys.
+
 ## [1.2.1-alpha.1] — Critical Gemini & Multi-LLM API Stability Fixes
 
 ### Fixed

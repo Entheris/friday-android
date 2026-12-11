@@ -20,6 +20,8 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -28,12 +30,12 @@ import java.util.concurrent.TimeUnit
  * Primary multimodal + function-calling engine using the Gemini REST API directly over HTTPS.
  * Works on any Android phone (API 26+) with zero Google Play Services dependency.
  *
- * Hardened against common Gemini REST API failures:
+ * Production hardening:
  * - Omits empty `parameters` on parameterless tools (avoids HTTP 400 INVALID_ARGUMENT).
  * - Preserves exact raw `model` parts & `thoughtSignature` across multi-step tool rounds (Gemini 3/4 requirement).
  * - Sanitizes history to drop error bubbles and enforce strict `user` <-> `model` turn alternation.
- * - Filters `listAvailableModels()` to chat/tool-compatible Gemini models ranked newest-first.
- * - Auto-falls back to an available chat model on HTTP 404 NOT_FOUND and persists/reports the working model.
+ * - Filters `listAvailableModels()` to fast, reliable chat/tool-compatible Gemini models (Flash prioritized).
+ * - Automatic multi-model failover on HTTP 404 (not found), 503 (high demand), 429 (quota), and timeouts.
  */
 class GeminiReasoningEngine(
     private val apiKeyProvider: () -> String?,
@@ -48,6 +50,9 @@ class GeminiReasoningEngine(
 
     private val json = Json { ignoreUnknownKeys = true }
 
+    @Volatile
+    private var cachedLiveModels: List<String> = emptyList()
+
     override suspend fun generate(request: ReasoningRequest): EngineResponse = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider()?.trim().orEmpty()
         if (apiKey.isEmpty()) {
@@ -57,50 +62,102 @@ class GeminiReasoningEngine(
         }
 
         val initialModel = modelProvider().trim().ifEmpty { DEFAULT_MODEL }.removePrefix("models/")
-        val firstAttempt = executeGenerate(apiKey, initialModel, request, includeTools = true)
+        val firstAttempt = executeGenerate(
+            apiKey = apiKey,
+            model = initialModel,
+            request = request,
+            includeTools = true,
+            readTimeoutSec = 24L,
+        )
 
-        // If the chosen model returns 404 NOT_FOUND, discover what models this exact API key supports and retry cleanly
-        if (firstAttempt is AttemptResult.HttpError && firstAttempt.code == 404) {
-            diagnostics?.warn("GeminiEngine", "Model '$initialModel' returned 404; discovering available models for fallback...")
-            val available = listAvailableModels().getOrDefault(emptyList())
-            val fallback = available.firstOrNull { !it.equals(initialModel, ignoreCase = true) }
-            if (fallback != null) {
-                diagnostics?.info("GeminiEngine", "Auto-switching unavailable model '$initialModel' -> '$fallback'")
-                onModelAutoSelected?.invoke(fallback)
-                val retry = executeGenerate(apiKey, fallback, request, includeTools = true)
-                return@withContext retry.toEngineResponse(fallback)
-            }
+        if (firstAttempt is AttemptResult.Parsed) {
+            return@withContext firstAttempt.response
         }
 
-        // If a Gemma or specialized model rejects `system_instruction` or `tools` (HTTP 400), retry cleanly without tools/system_instruction
+        // If a specialized/Gemma model rejects `system_instruction` or `tools` (HTTP 400), retry in plain chat mode
         if (firstAttempt is AttemptResult.HttpError && firstAttempt.code == 400 &&
             (firstAttempt.detail.contains("Developer instruction is not enabled", ignoreCase = true) ||
                 firstAttempt.detail.contains("Function calling is not enabled", ignoreCase = true) ||
                 firstAttempt.detail.contains("Tool use", ignoreCase = true))
         ) {
-            diagnostics?.warn("GeminiEngine", "Model '$initialModel' rejected tools/system_instruction (${firstAttempt.detail}); retrying in plain chat mode.")
-            val plainRetry = executeGenerate(apiKey, initialModel, request, includeTools = false, inlineSystemPrompt = true)
+            diagnostics?.warn("GeminiEngine", "Model '$initialModel' rejected tools/system_instruction; retrying in plain chat mode.")
+            val plainRetry = executeGenerate(
+                apiKey = apiKey,
+                model = initialModel,
+                request = request,
+                includeTools = false,
+                inlineSystemPrompt = true,
+                readTimeoutSec = 30L,
+            )
             return@withContext plainRetry.toEngineResponse(initialModel)
+        }
+
+        // Auto-failover on transient overload (503), rate limit (429), missing model (404), or timeout!
+        val shouldFailover = when (firstAttempt) {
+            is AttemptResult.HttpError -> firstAttempt.code in setOf(404, 429, 500, 503, 504)
+            is AttemptResult.NetworkError -> firstAttempt.isTimeout
+            is AttemptResult.Parsed -> false
+        }
+
+        if (shouldFailover) {
+            val reasonLabel = when (firstAttempt) {
+                is AttemptResult.HttpError -> "HTTP ${firstAttempt.code}"
+                is AttemptResult.NetworkError -> "timeout"
+                else -> "error"
+            }
+            diagnostics?.warn("GeminiEngine", "Model '$initialModel' hit $reasonLabel; attempting automatic Flash failover...")
+
+            val liveModels = cachedLiveModels.ifEmpty { listAvailableModels().getOrDefault(emptyList()) }
+            val fallbackCandidates = buildFallbackChain(initialModel, liveModels)
+
+            for (candidate in fallbackCandidates.take(3)) {
+                diagnostics?.info("GeminiEngine", "Failover attempt -> $candidate")
+                val attempt = executeGenerate(
+                    apiKey = apiKey,
+                    model = candidate,
+                    request = request,
+                    includeTools = true,
+                    readTimeoutSec = 28L,
+                )
+                if (attempt is AttemptResult.Parsed) {
+                    // Persist automatically if the prior model was permanently 404 or timed out on a legacy/overloaded default
+                    if (firstAttempt is AttemptResult.HttpError && firstAttempt.code == 404) {
+                        onModelAutoSelected?.invoke(candidate)
+                    }
+                    diagnostics?.info("GeminiEngine", "Failover succeeded on '$candidate'")
+                    return@withContext attempt.response
+                }
+            }
         }
 
         firstAttempt.toEngineResponse(initialModel)
     }
 
+    private fun buildFallbackChain(failedModel: String, liveModels: List<String>): List<String> {
+        val source = if (liveModels.isNotEmpty()) liveModels else PRESET_MODELS
+        val pool = source
+            .map { it.removePrefix("models/").trim() }
+            .filter { it.isNotEmpty() && !it.equals(failedModel, ignoreCase = true) }
+            .distinct()
+        return pool.sortedByDescending { scoreModelPriority(it) }
+    }
+
     private sealed class AttemptResult {
         data class Parsed(val response: EngineResponse) : AttemptResult()
         data class HttpError(val code: Int, val detail: String) : AttemptResult()
-        data class NetworkError(val message: String) : AttemptResult()
+        data class NetworkError(val message: String, val isTimeout: Boolean) : AttemptResult()
 
         fun toEngineResponse(model: String): EngineResponse = when (this) {
             is Parsed -> response
             is HttpError -> EngineResponse.Failure(formatFriendlyError(code, model, detail))
-            is NetworkError -> EngineResponse.Failure("Network request to Gemini failed: $message")
+            is NetworkError -> EngineResponse.Failure("Network request to Gemini ($model) failed: $message")
         }
 
         private fun formatFriendlyError(code: Int, model: String, detail: String): String = when (code) {
             401, 403 -> "Gemini API key rejected (HTTP $code): $detail. Verify your Google AI Studio API key in Settings."
-            404 -> "Model '$model' is not available for your API key (HTTP 404): $detail. Tap 'Fetch Models' in Settings to pick an active model."
-            429 -> "Gemini rate limit or free-tier quota exceeded on '$model' (HTTP 429): $detail. Wait a moment or switch to a lighter Flash model in Settings."
+            404 -> "Model '$model' is not available for your API key (HTTP 404): $detail. Tap 'Fetch Models' in Settings."
+            429 -> "Gemini rate limit or free-tier quota exceeded (HTTP 429): $detail. Try again shortly or switch to a Flash-Lite model."
+            503 -> "Gemini servers are temporarily overloaded on '$model' (HTTP 503): $detail. Automatic fallback was also busy—try again in a moment."
             else -> "Gemini API error on '$model' (HTTP $code): $detail"
         }
     }
@@ -111,6 +168,7 @@ class GeminiReasoningEngine(
         request: ReasoningRequest,
         includeTools: Boolean,
         inlineSystemPrompt: Boolean = false,
+        readTimeoutSec: Long = 30L,
     ): AttemptResult {
         val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
         val payload = buildRequestPayload(request, includeTools = includeTools, inlineSystemPrompt = inlineSystemPrompt)
@@ -122,8 +180,12 @@ class GeminiReasoningEngine(
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
             .build()
 
+        val callClient = httpClient.newBuilder()
+            .readTimeout(readTimeoutSec, TimeUnit.SECONDS)
+            .build()
+
         return runCatching {
-            httpClient.newCall(httpReq).execute().use { resp ->
+            callClient.newCall(httpReq).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val detail = extractErrorMessage(body) ?: "HTTP ${resp.code}"
@@ -134,8 +196,9 @@ class GeminiReasoningEngine(
             }
         }.getOrElse { err ->
             val msg = err.message ?: err::class.simpleName ?: "unknown network error"
+            val isTimeout = err is SocketTimeoutException || err is InterruptedIOException || msg.contains("timeout", ignoreCase = true)
             diagnostics?.error("GeminiEngine", "Network failure on $model: $msg")
-            AttemptResult.NetworkError(msg)
+            AttemptResult.NetworkError(msg, isTimeout)
         }
     }
 
@@ -152,7 +215,7 @@ class GeminiReasoningEngine(
                 "Connected to Gemini API (${models.size} chat models available; '$current' verified)."
             } else if (models.isNotEmpty()) {
                 onModelAutoSelected?.invoke(models.first())
-                "Connected (${models.size} models). '$current' wasn't listed for your key, so switched to '${models.first()}'."
+                "Connected (${models.size} models). Switched to '${models.first()}'."
             } else {
                 "Connected to Gemini API, but no compatible generateContent chat models were returned for this key."
             }
@@ -189,7 +252,11 @@ class GeminiReasoningEngine(
                     if (name != null && methods.contains("generateContent")) name else null
                 }
                 val filtered = filterAndRankChatModels(rawModels)
-                diagnostics?.info("GeminiEngine", "Fetched ${rawModels.size} generateContent models -> ${filtered.size} compatible chat models")
+                cachedLiveModels = filtered
+                diagnostics?.info(
+                    "GeminiEngine",
+                    "Fetched ${rawModels.size} models -> ${filtered.size} chat models: ${filtered.take(8).joinToString()}",
+                )
                 filtered
             }
         }
@@ -214,7 +281,6 @@ class GeminiReasoningEngine(
             )
         }
 
-        // Normalize history: skip errors & blanks, enforce strict user <-> model alternation, never end with `user`
         val cleanTurns = normalizeAlternatingHistory(request.history.takeLast(14))
 
         put(
@@ -234,7 +300,6 @@ class GeminiReasoningEngine(
                     )
                 }
 
-                // Current user turn (+ optional verified owner audio clip & visual frame)
                 val userTurnText = if (inlineSystemPrompt && request.systemPrompt.isNotBlank()) {
                     "[System instructions]\n${request.systemPrompt}\n\n[User]\n${request.userPrompt}"
                 } else {
@@ -280,7 +345,6 @@ class GeminiReasoningEngine(
                     },
                 )
 
-                // Prior tool call & response rounds in this turn (preserving exact model parts + thoughtSignature!)
                 request.priorToolRounds.forEach { round ->
                     val modelParts: JsonArray = round.rawModelPartsJson?.let { raw ->
                         runCatching { json.parseToJsonElement(raw).jsonArray }.getOrNull()
@@ -445,26 +509,26 @@ class GeminiReasoningEngine(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_MODEL = "gemini-2.5-flash"
         val PRESET_MODELS = listOf(
-            "gemini-3.8-flash",
-            "gemini-4-hydrogen",
-            "gemini-3.1-flash-lite",
-            "gemini-4-neon",
             "gemini-2.5-flash",
             "gemini-2.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-3.1-flash-lite",
+            "gemini-4-hydrogen",
+            "gemini-2.5-pro",
         )
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val excludedModelTokens = listOf(
             "embedding", "imagen", "veo", "aqa", "tts", "-image", "image-", "-live",
             "computer-use", "robotics", "gemma", "learnlm", "vision", "audio", "translate",
-            "gemini-1.0", "gemini-1.5", "gemini-pro-vision", "exp-03", "exp-08",
+            "gemini-1.0", "gemini-1.5", "gemini-pro-vision", "exp-03", "exp-08", "deep-research",
         )
 
         /**
          * Filters raw `/v1beta/models` results down to genuine chat + tool-calling Gemini models,
-         * ranked newest & fastest-default first.
+         * prioritizing fast, high-availability Flash models for responsive assistant UX.
          */
         fun filterAndRankChatModels(rawModels: List<String>): List<String> {
             val filtered = rawModels
@@ -476,7 +540,6 @@ class GeminiReasoningEngine(
                 .distinct()
 
             if (filtered.isEmpty()) {
-                // Fallback if a custom proxy uses non-standard names
                 return rawModels.map { it.removePrefix("models/").trim() }.distinct()
             }
 
@@ -486,22 +549,21 @@ class GeminiReasoningEngine(
         private fun scoreModelPriority(name: String): Int {
             val l = name.lowercase()
             var score = 0
-            if (l.startsWith("gemini-4")) score += 400
-            else if (l.startsWith("gemini-3")) score += 350
-            else if (l.startsWith("gemini-2.5")) score += 250
-            else if (l.startsWith("gemini-2.0")) score += 150
+            // Strongly prefer stable Flash / Flash-Lite for snappy, reliable pocket-assistant latency
+            if (l.contains("flash")) score += 220
+            if (l.contains("flash-lite")) score += 10
+            if (l.contains("hydrogen")) score += 160
+            if (l.contains("pro") || l.contains("neon") || l.contains("carbon") || l.contains("argon")) score += 110
 
-            if (l.contains("flash") || l.contains("hydrogen")) score += 45
-            if (l.contains("lite")) score += 15
-            if (l.contains("pro") || l.contains("neon") || l.contains("carbon") || l.contains("argon")) score += 30
-            if (!l.contains("preview") && !l.contains("exp") && !l.contains("-00")) score += 25
+            if (l.startsWith("gemini-3")) score += 120
+            else if (l.startsWith("gemini-2.5")) score += 115
+            else if (l.startsWith("gemini-4")) score += 100
+            else if (l.startsWith("gemini-2.0")) score += 70
+
+            if (!l.contains("preview") && !l.contains("exp") && !l.contains("-00") && !l.contains("-latest")) score += 35
             return score
         }
 
-        /**
-         * Produces strictly alternating `user` -> `model` history pairs (skipping error messages),
-         * guaranteeing the last item is `model` (or empty) right before appending the new `user` turn.
-         */
         fun normalizeAlternatingHistory(messages: List<com.friday.assistant.core.common.ChatMessage>): List<Pair<String, String>> {
             val merged = mutableListOf<Pair<String, String>>()
             for (msg in messages) {
@@ -519,7 +581,6 @@ class GeminiReasoningEngine(
                     merged.add(role to msg.content)
                 }
             }
-            // Drop trailing dangling `user` message so the current user turn never collides
             if (merged.isNotEmpty() && merged.last().first == "user") {
                 merged.removeAt(merged.lastIndex)
             }
@@ -527,9 +588,9 @@ class GeminiReasoningEngine(
         }
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .build()
     }
 }

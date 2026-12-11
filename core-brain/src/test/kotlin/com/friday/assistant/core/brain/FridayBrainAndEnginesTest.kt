@@ -252,7 +252,7 @@ class FridayBrainAndEnginesTest {
                 "models/gemini-4-hydrogen",
             ),
         )
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"), filtered)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-4-hydrogen"), filtered)
 
         // 2. History alternation drops error bubbles & trailing user message
         val normalized = GeminiReasoningEngine.normalizeAlternatingHistory(
@@ -309,6 +309,47 @@ class FridayBrainAndEnginesTest {
             assertTrue(res is BrainTurnResult.Completed)
             assertEquals("gemini-3.8-flash", selectedModel)
             assertEquals("Recovered cleanly.", (res as BrainTurnResult.Completed).assistantMessage.content)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `gemini engine fails over automatically on 503 high demand`() = runTest {
+        val server = MockWebServer()
+        // Attempt 1 on primary model returns 503 high demand
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"This model is currently experiencing high demand."}}"""))
+        // Model discovery returns a fast Flash model
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"models":[{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}""",
+            ),
+        )
+        // Failover attempt succeeds!
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Online on Flash fallback, boss."}]}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-key" },
+                modelProvider = { "gemini-4-hydrogen" },
+                baseUrl = server.url("/").toString(),
+            )
+            val brain = FridayBrain(ToolRegistry(), geminiEngine = gemini, openAiEngine = OfflineLocalReasoningEngine())
+            val res = brain.handleUserTurn(
+                userPrompt = "Are you online?",
+                history = emptyList(),
+                memoryFacts = emptyList(),
+                settings = AssistantSettings(providerType = AiProviderType.GEMINI, geminiModel = "gemini-4-hydrogen"),
+                capabilities = DeviceCapabilities.genericFallback(),
+            )
+            assertTrue(res is BrainTurnResult.Completed)
+            val completed = res as BrainTurnResult.Completed
+            assertEquals("Online on Flash fallback, boss.", completed.assistantMessage.content)
+            assertEquals("gemini/gemini-2.5-flash", completed.assistantMessage.modelUsed)
         } finally {
             server.shutdown()
         }

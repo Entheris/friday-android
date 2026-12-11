@@ -6,6 +6,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -14,8 +15,9 @@ import okhttp3.Request
 
 /**
  * Opt-in Valorant Esports adapter.
- * Connects to a user-configured esports JSON endpoint (e.g., PandaScore, HenrikDev, or self-hosted VLR mirror)
- * using an optional encrypted API key from SecretVault. Never fabricates live scores or schedules.
+ * Connects to a user-configured esports JSON endpoint (with native normalization & parsing for HenrikDev API,
+ * PandaScore, or custom VLR JSON mirrors) using an optional encrypted API key from SecretVault.
+ * Never fabricates live scores or schedules.
  */
 class ValorantEsportsClient(
     private val endpointUrlProvider: () -> String,
@@ -25,14 +27,15 @@ class ValorantEsportsClient(
     private val json = Json { ignoreUnknownKeys = true }
 
     suspend fun fetchMatches(teamFilter: String = ""): Result<String> = withContext(Dispatchers.IO) {
-        val url = endpointUrlProvider().trim()
-        if (url.isEmpty()) {
+        val rawUrl = endpointUrlProvider().trim()
+        if (rawUrl.isEmpty()) {
             return@withContext Result.failure(
                 IllegalStateException(
-                    "Valorant esports feed URL is not configured yet. Add your esports API endpoint (and optional API key) in Settings -> Integrations.",
+                    "Valorant esports feed URL is not configured yet. Add your esports API endpoint (e.g., https://api.henrikdev.xyz/valorant/v1/esports/schedule) and API key in Settings -> Voice & AI.",
                 ),
             )
         }
+        val url = normalizeEndpointUrl(rawUrl)
         if (!url.startsWith("https://") && !url.startsWith("http://")) {
             return@withContext Result.failure(IllegalArgumentException("Valorant endpoint must start with http:// or https://"))
         }
@@ -44,7 +47,12 @@ class ValorantEsportsClient(
                 .get()
             val apiKey = apiKeyProvider()?.trim().orEmpty()
             if (apiKey.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $apiKey")
+                if (url.contains("henrikdev.xyz", ignoreCase = true)) {
+                    // HenrikDev expects raw `Authorization: <api_key>`
+                    reqBuilder.header("Authorization", apiKey)
+                } else {
+                    reqBuilder.header("Authorization", "Bearer $apiKey")
+                }
             }
 
             httpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -88,6 +96,21 @@ class ValorantEsportsClient(
     }
 
     private fun summarizeMatchObject(obj: JsonObject): String {
+        // HenrikDev v1 esports schedule shape: { date, state, league: { name }, match: { teams: [{ name, game_wins }] } }
+        val henrikTeams = obj["match"]?.jsonObject?.get("teams")?.jsonArray
+        if (henrikTeams != null && henrikTeams.size >= 2) {
+            val t1 = henrikTeams[0].jsonObject
+            val t2 = henrikTeams[1].jsonObject
+            val n1 = t1["name"]?.jsonPrimitive?.contentOrNull ?: "TBD"
+            val n2 = t2["name"]?.jsonPrimitive?.contentOrNull ?: "TBD"
+            val w1 = t1["game_wins"]?.jsonPrimitive?.intOrNull
+            val w2 = t2["game_wins"]?.jsonPrimitive?.intOrNull
+            val league = obj["league"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val state = obj["state"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val matchup = if (w1 != null && w2 != null && state != "unstarted") "$n1 $w1 - $w2 $n2" else "$n1 vs $n2"
+            return listOf(matchup, league, state).filter { it.isNotBlank() }.joinToString(" | ")
+        }
+
         val team1 = obj["team1"]?.jsonPrimitive?.contentOrNull
             ?: obj["opponents"]?.jsonArray?.getOrNull(0)?.jsonObject?.get("opponent")?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
         val team2 = obj["team2"]?.jsonPrimitive?.contentOrNull
@@ -98,6 +121,7 @@ class ValorantEsportsClient(
             ?: obj["league"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
             ?: ""
         val status = obj["status"]?.jsonPrimitive?.contentOrNull
+            ?: obj["state"]?.jsonPrimitive?.contentOrNull
             ?: obj["time_until_match"]?.jsonPrimitive?.contentOrNull
             ?: ""
         val score1 = obj["score1"]?.jsonPrimitive?.contentOrNull
@@ -111,5 +135,19 @@ class ValorantEsportsClient(
             else -> obj.toString().take(120)
         }
         return listOf(title, event, status).filter { it.isNotBlank() }.joinToString(" | ")
+    }
+
+    companion object {
+        fun normalizeEndpointUrl(raw: String): String {
+            val trimmed = raw.trim().trimEnd('/')
+            return if (trimmed.equals("https://henrikdev.xyz", ignoreCase = true) ||
+                trimmed.equals("http://henrikdev.xyz", ignoreCase = true) ||
+                trimmed.equals("https://api.henrikdev.xyz", ignoreCase = true)
+            ) {
+                "https://api.henrikdev.xyz/valorant/v1/esports/schedule"
+            } else {
+                trimmed
+            }
+        }
     }
 }

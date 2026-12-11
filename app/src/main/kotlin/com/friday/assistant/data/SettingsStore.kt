@@ -26,9 +26,28 @@ class SettingsStore(context: Context) {
         } else {
             decoded.customRssFeeds
         }
-        val result = decoded.copy(defaultCity = migratedCity, customRssFeeds = migratedFeeds)
-        if (!prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false)) {
-            prefs.edit().putBoolean(KEY_PH_DEFAULTS_APPLIED, true).apply()
+        // Repair legacy overloaded default model or partial URL values once without losing user keys/preferences
+        val repairedModel = if (decoded.geminiModel == "gemini-4-hydrogen" && !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false)) {
+            "gemini-2.5-flash"
+        } else {
+            decoded.geminiModel
+        }
+        val repairedOpenAiUrl = if (!decoded.openAiBaseUrl.startsWith("http://") && !decoded.openAiBaseUrl.startsWith("https://")) {
+            "https://api.openai.com/v1"
+        } else {
+            decoded.openAiBaseUrl
+        }
+        val result = decoded.copy(
+            defaultCity = migratedCity,
+            customRssFeeds = migratedFeeds,
+            geminiModel = repairedModel,
+            openAiBaseUrl = repairedOpenAiUrl,
+        )
+        if (!prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false) || !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false)) {
+            prefs.edit()
+                .putBoolean(KEY_PH_DEFAULTS_APPLIED, true)
+                .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
+                .apply()
             save(result)
         }
         return result
@@ -38,11 +57,13 @@ class SettingsStore(context: Context) {
         prefs.edit()
             .putString(KEY_SETTINGS, json.encodeToString(settings))
             .putBoolean(KEY_PH_DEFAULTS_APPLIED, true)
+            .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
             .apply()
     }
 
     companion object {
         private const val KEY_SETTINGS = "assistant_settings_json"
         private const val KEY_PH_DEFAULTS_APPLIED = "ph_defaults_migrated_v1"
+        private const val KEY_FLASH_DEFAULT_APPLIED = "flash_default_migrated_v1"
     }
 }
