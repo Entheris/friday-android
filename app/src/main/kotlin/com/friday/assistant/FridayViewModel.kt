@@ -898,6 +898,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun saveSecret(secretKey: String, value: String) {
         container.secretVault.putSecret(secretKey, value)
         refreshSecretFlags()
+        // Auto-discover active compatible models when an AI API key is saved
+        if (secretKey == SecretKeys.GEMINI_API_KEY || secretKey == SecretKeys.OPENAI_API_KEY) {
+            fetchAvailableModels()
+        }
     }
 
     fun clearSecret(secretKey: String) {

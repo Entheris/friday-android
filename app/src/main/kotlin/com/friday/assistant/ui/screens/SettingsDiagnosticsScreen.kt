@@ -34,10 +34,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friday.assistant.FridayUiState
 import com.friday.assistant.core.brain.GeminiReasoningEngine
+import com.friday.assistant.core.brain.OpenAiCompatibleReasoningEngine
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
 import com.friday.assistant.core.common.VoiceLockStrictness
@@ -69,6 +72,8 @@ fun SettingsDiagnosticsScreen(
     var twitchClientDraft by remember { mutableStateOf("") }
     var twitchTokenDraft by remember { mutableStateOf("") }
     var valorantKeyDraft by remember { mutableStateOf("") }
+    var logsCopiedNotice by remember { mutableStateOf(false) }
+    val clipboard = LocalClipboardManager.current
 
     LazyColumn(
         modifier = Modifier
@@ -285,20 +290,45 @@ fun SettingsDiagnosticsScreen(
                         }
 
                         AiProviderType.OPENAI_COMPATIBLE -> {
+                            Text("Quick Provider Presets:", style = MaterialTheme.typography.labelSmall, color = FridayColors.TextMuted)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                OpenAiCompatibleReasoningEngine.PROVIDER_PRESETS.forEach { preset ->
+                                    FilterChip(
+                                        selected = uiState.settings.openAiBaseUrl.equals(preset.baseUrl, ignoreCase = true),
+                                        onClick = {
+                                            onUpdateSettings {
+                                                it.copy(openAiBaseUrl = preset.baseUrl, openAiModel = preset.defaultModel)
+                                            }
+                                        },
+                                        label = { Text(preset.label) },
+                                    )
+                                }
+                            }
                             OutlinedTextField(
                                 value = uiState.settings.openAiBaseUrl,
                                 onValueChange = { u -> onUpdateSettings { it.copy(openAiBaseUrl = u) } },
-                                label = { Text("Base URL (OpenAI, OpenRouter, or Ollama http://LAN-IP:11434/v1)") },
+                                label = { Text("Base URL (OpenAI, OpenRouter, Groq, or Local Ollama)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             OutlinedTextField(
                                 value = uiState.settings.openAiModel,
                                 onValueChange = { m -> onUpdateSettings { it.copy(openAiModel = m) } },
-                                label = { Text("Model ID (e.g. gpt-4o-mini, llama3.2)") },
+                                label = { Text("Model ID (e.g. gpt-4o-mini, llama-3.3-70b-versatile)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                            if (uiState.discoveredModels.isNotEmpty()) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                                    uiState.discoveredModels.take(12).forEach { m ->
+                                        FilterChip(
+                                            selected = uiState.settings.openAiModel == m,
+                                            onClick = { onUpdateSettings { it.copy(openAiModel = m) } },
+                                            label = { Text(m) },
+                                        )
+                                    }
+                                }
+                            }
                             OutlinedTextField(
                                 value = openAiKeyDraft,
                                 onValueChange = { openAiKeyDraft = it },
@@ -568,10 +598,20 @@ fun SettingsDiagnosticsScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = onShareDiagnostics,
+                            onClick = {
+                                val text = uiState.diagnosticEvents.joinToString("\n") { e ->
+                                    "[${e.level.name}] ${e.tag}: ${e.message}"
+                                }.ifBlank { "No diagnostic events logged yet." }
+                                clipboard.setText(AnnotatedString(text))
+                                logsCopiedNotice = true
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = FridayColors.CyanGlow, contentColor = FridayColors.VoidBlack),
-                        ) { Text("Export / Share Logs") }
-                        OutlinedButton(onClick = onClearDiagnostics) { Text("Clear", color = FridayColors.TextSecondary) }
+                        ) { Text(if (logsCopiedNotice) "Copied!" else "Copy Logs") }
+                        OutlinedButton(onClick = onShareDiagnostics) { Text("Share", color = FridayColors.CyanGlow) }
+                        OutlinedButton(onClick = {
+                            logsCopiedNotice = false
+                            onClearDiagnostics()
+                        }) { Text("Clear", color = FridayColors.TextSecondary) }
                     }
                     uiState.diagnosticEvents.takeLast(12).reversed().forEach { ev ->
                         Text(

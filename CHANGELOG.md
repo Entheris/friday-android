@@ -2,6 +2,19 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.2.1-alpha.1] — Critical Gemini & Multi-LLM API Stability Fixes
+
+### Fixed
+- **Gemini `HTTP 400 INVALID_ARGUMENT` on every request with tools:** Fixed `ToolRegistry.toGeminiFunctionDeclarations()` emitting `"parameters": {"type":"OBJECT","properties":{}}` for parameterless tools (`device_status`, `list_notes`, `wipe_memory`, `world_monitor`, `list_notifications`). Gemini REST API strictly requires omitting `parameters` for parameterless functions.
+- **Gemini 3/4 multi-step tool calling `thoughtSignature` rejection (`HTTP 400`):** Preserved exact raw model response `parts` (including `thoughtSignature`) across tool-call replay rounds in `GeminiReasoningEngine` & `FridayBrain`.
+- **Conversation history alternation & error pollution (`HTTP 400`):** Filtered error bubbles out of LLM history and enforced strict `user` ↔ `model` turn alternation before appending each new turn.
+- **Model selection errors (`HTTP 404` & incompatible models):**
+  - Filtered `listAvailableModels()` to exclude non-chat / incompatible entries (`embedding`, `imagen`, `veo`, `tts`, `-image`, `-live`, `gemma`, `computer-use`, deprecated `1.0`/`1.5`), ranking newest chat+tool-capable models first.
+  - Added automatic `404` fallback in `GeminiReasoningEngine`: discovers an active chat model supported by your exact API key, switches cleanly, and retries.
+  - Added automatic fallback to plain chat mode if a model rejects `system_instruction` or `tools`.
+  - Auto-fetches available models immediately when saving an API key, and added 1-tap **OpenAI / OpenRouter / Groq / Local Ollama** presets.
+- **Diagnostics & Logging:** Mirrored `DiagnosticStore` events to Android `Logcat` (`FRIDAY/<tag>`) and added a one-tap **Copy Logs** button in Settings.
+
 ## [1.2.0-alpha.1] — Minimalist Stark-Inspired UI & Carbon/Warm-Amber Colorway
 
 ### Redesigned UI

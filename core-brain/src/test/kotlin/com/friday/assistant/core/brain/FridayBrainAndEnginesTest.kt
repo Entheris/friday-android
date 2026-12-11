@@ -3,7 +3,9 @@ package com.friday.assistant.core.brain
 import com.friday.assistant.core.common.AiProviderType
 import com.friday.assistant.core.common.AssistantSettings
 import com.friday.assistant.core.common.AudioClip
+import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.DeviceCapabilities
+import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.tools.ToolExecutionResult
 import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.core.tools.ToolParameter
@@ -44,7 +46,7 @@ class FridayBrainAndEnginesTest {
     @Test
     fun `gemini engine executes multi-step tool call loop via MockWebServer`() = runTest {
         val server = MockWebServer()
-        // Round 1: model requests calculate tool
+        // Round 1: model requests device_status tool WITH a Gemini 3/4 thoughtSignature
         server.enqueue(
             MockResponse().setResponseCode(200).setBody(
                 """
@@ -56,7 +58,8 @@ class FridayBrainAndEnginesTest {
                         "functionCall": {
                           "name": "device_status",
                           "args": {}
-                        }
+                        },
+                        "thoughtSignature": "sig_test_abc123"
                       }]
                     }
                   }]
@@ -122,6 +125,9 @@ class FridayBrainAndEnginesTest {
 
             val firstReq = server.takeRequest()
             assertEquals("test-secret-key", firstReq.getHeader("x-goog-api-key"))
+            val secondReq = server.takeRequest()
+            val secondBody = secondReq.body.readUtf8()
+            assertTrue("Round 2 must preserve thoughtSignature verbatim: $secondBody", secondBody.contains("sig_test_abc123"))
         } finally {
             server.shutdown()
         }
@@ -227,6 +233,82 @@ class FridayBrainAndEnginesTest {
             val body = server.takeRequest().body.readUtf8()
             assertTrue(body.contains("\"mime_type\":\"audio/wav\""))
             assertTrue((res as BrainTurnResult.Completed).assistantMessage.content.contains("Loud and clear"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `gemini engine filters non-chat models normalizes history and auto-recovers on 404`() = runTest {
+        // 1. Model filtering & ranking
+        val filtered = GeminiReasoningEngine.filterAndRankChatModels(
+            listOf(
+                "models/gemini-1.5-pro",
+                "models/text-embedding-004",
+                "models/gemma-3-27b-it",
+                "models/gemini-2.5-flash-image",
+                "models/gemini-2.5-flash",
+                "models/gemini-3.8-flash",
+                "models/gemini-4-hydrogen",
+            ),
+        )
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-flash"), filtered)
+
+        // 2. History alternation drops error bubbles & trailing user message
+        val normalized = GeminiReasoningEngine.normalizeAlternatingHistory(
+            listOf(
+                ChatMessage(role = MessageRole.ASSISTANT, content = "leading model"),
+                ChatMessage(role = MessageRole.USER, content = "hi"),
+                ChatMessage(role = MessageRole.ASSISTANT, content = "API failed", isError = true),
+                ChatMessage(role = MessageRole.USER, content = "try again"),
+                ChatMessage(role = MessageRole.ASSISTANT, content = "hello!"),
+                ChatMessage(role = MessageRole.USER, content = "dangling user"),
+            ),
+        )
+        assertEquals(2, normalized.size)
+        assertEquals("user", normalized[0].first)
+        assertEquals("model", normalized[1].first)
+
+        // 3. Auto-fallback on 404 NOT_FOUND
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"message":"models/bad-model is not found"}}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "models": [
+                    {"name": "models/gemini-2.5-flash-image", "supportedGenerationMethods": ["generateContent"]},
+                    {"name": "models/gemini-3.8-flash", "supportedGenerationMethods": ["generateContent"]}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Recovered cleanly."}]}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            var selectedModel: String? = null
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-key" },
+                modelProvider = { "bad-model" },
+                baseUrl = server.url("/").toString(),
+                onModelAutoSelected = { selectedModel = it },
+            )
+            val brain = FridayBrain(ToolRegistry(), geminiEngine = gemini, openAiEngine = OfflineLocalReasoningEngine())
+            val res = brain.handleUserTurn(
+                userPrompt = "Hello",
+                history = emptyList(),
+                memoryFacts = emptyList(),
+                settings = AssistantSettings(providerType = AiProviderType.GEMINI, geminiModel = "bad-model"),
+                capabilities = DeviceCapabilities.genericFallback(),
+            )
+            assertTrue(res is BrainTurnResult.Completed)
+            assertEquals("gemini-3.8-flash", selectedModel)
+            assertEquals("Recovered cleanly.", (res as BrainTurnResult.Completed).assistantMessage.content)
         } finally {
             server.shutdown()
         }

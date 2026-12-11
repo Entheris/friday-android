@@ -153,7 +153,7 @@ data class AudioClip(
 data class AssistantSettings(
     val userNickname: String = "boss",
     val providerType: AiProviderType = AiProviderType.GEMINI,
-    val geminiModel: String = "gemini-4-hydrogen",
+    val geminiModel: String = "gemini-3.8-flash",
     val openAiBaseUrl: String = "https://api.openai.com/v1",
     val openAiModel: String = "gpt-4o-mini",
     val voiceEnabled: Boolean = true,

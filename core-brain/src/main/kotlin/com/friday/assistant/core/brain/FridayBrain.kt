@@ -36,7 +36,7 @@ data class PendingConfirmationSession(
     val userPrompt: String,
     val toolCall: ToolCallRequest,
     val priorTraces: List<ToolTraceEntry>,
-    val priorToolRounds: List<Pair<List<ToolCallRequest>, List<ToolCallOutcome>>>,
+    val priorToolRounds: List<ToolRoundRecord>,
     val visualFrame: VisualFrame?,
     val audioClip: AudioClip? = null,
     val fromLocalFastPath: Boolean,
@@ -301,15 +301,16 @@ class FridayBrain(
             )
         }
 
-        val updatedRounds = session.priorToolRounds + (
-            listOf(session.toolCall) to listOf(
+        val updatedRounds = session.priorToolRounds + ToolRoundRecord(
+            calls = listOf(session.toolCall),
+            outcomes = listOf(
                 ToolCallOutcome(
                     callId = session.toolCall.id,
                     toolName = session.toolCall.name,
                     outputText = outcomeText,
                     isError = isError,
                 ),
-            )
+            ),
         )
 
         return runEngineLoop(
@@ -336,7 +337,7 @@ class FridayBrain(
         visualFrame: VisualFrame?,
         audioClip: AudioClip?,
         priorTraces: List<ToolTraceEntry>,
-        priorToolRounds: List<Pair<List<ToolCallRequest>, List<ToolCallOutcome>>>,
+        priorToolRounds: List<ToolRoundRecord>,
         onStatusUpdate: (String) -> Unit,
         carryUiAction: String? = null,
     ): BrainTurnResult {
@@ -477,7 +478,13 @@ class FridayBrain(
                         }
                     }
 
-                    rounds.add(response.calls to outcomes)
+                    rounds.add(
+                        ToolRoundRecord(
+                            calls = response.calls,
+                            outcomes = outcomes,
+                            rawModelPartsJson = response.rawModelPartsJson,
+                        ),
+                    )
                     diagnostics.info("FridayBrain", "Completed tool round ${roundIdx + 1} with ${outcomes.size} calls")
                 }
             }

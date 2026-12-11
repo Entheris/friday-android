@@ -110,4 +110,35 @@ class SecurityPolicyAndParserTest {
         assertEquals(35.0, SafeMathEvaluator.evaluate("(5 + 2) * 5").getOrThrow(), 0.0001)
         assertTrue(SafeMathEvaluator.evaluate("10 / (5 - 5)").isFailure)
     }
+
+    @Test
+    fun `gemini function declarations omit parameters block for parameterless tools`() {
+        val registry = ToolRegistry()
+        registry.register(
+            ToolSpec(
+                name = ToolNames.DEVICE_STATUS,
+                displayName = "Status",
+                description = "No-arg tool",
+                category = "Device",
+                riskLevel = ToolRiskLevel.READ_ONLY,
+            ),
+        ) { ToolExecutionResult.Success("ok") }
+        registry.register(
+            ToolSpec(
+                name = ToolNames.SET_TIMER,
+                displayName = "Timer",
+                description = "Has arg",
+                category = "Device",
+                riskLevel = ToolRiskLevel.LOCAL_ACTION,
+                parameters = listOf(ToolParameter("seconds", "string", "Seconds", required = true)),
+            ),
+        ) { ToolExecutionResult.Success("ok") }
+
+        val decls = registry.toGeminiFunctionDeclarations(PolicyContext(emptyMap(), DeviceCapabilities.genericFallback()))
+        val noArgJson = decls[0].toString()
+        val withArgJson = decls[1].toString()
+
+        assertTrue("Parameterless Gemini tool must omit empty parameters object: $noArgJson", !noArgJson.contains("\"parameters\""))
+        assertTrue("Parameterized Gemini tool must include parameters object: $withArgJson", withArgJson.contains("\"seconds\""))
+    }
 }

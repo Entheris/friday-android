@@ -1,12 +1,14 @@
 package com.friday.assistant
 
 import android.content.Context
+import android.util.Log
 import com.friday.assistant.core.brain.FridayBrain
 import com.friday.assistant.core.brain.GeminiReasoningEngine
 import com.friday.assistant.core.brain.OpenAiCompatibleReasoningEngine
 import com.friday.assistant.core.common.AssistantSettings
 import com.friday.assistant.core.common.CapabilityKey
 import com.friday.assistant.core.common.CustomWebhookTool
+import com.friday.assistant.core.common.DiagnosticLevel
 import com.friday.assistant.core.common.DiagnosticStore
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.NoteItem
@@ -53,7 +55,17 @@ import kotlinx.coroutines.flow.asStateFlow
 class FridayAppContainer(context: Context) {
     val appContext: Context = context.applicationContext
 
-    val diagnostics = DiagnosticStore()
+    val diagnostics = DiagnosticStore(
+        logSink = { level, tag, message ->
+            val logTag = "FRIDAY/$tag"
+            when (level) {
+                DiagnosticLevel.ERROR -> Log.e(logTag, message)
+                DiagnosticLevel.WARN -> Log.w(logTag, message)
+                DiagnosticLevel.INFO -> Log.i(logTag, message)
+                DiagnosticLevel.DEBUG -> Log.d(logTag, message)
+            }
+        },
+    )
     val settingsStore = SettingsStore(appContext)
     val cryptoBox = AndroidKeyStoreCryptoBox()
     val secretVault: SecretVault = EncryptedPrefsSecretVault(appContext, cryptoBox)
@@ -90,11 +102,16 @@ class FridayAppContainer(context: Context) {
     val geminiEngine = GeminiReasoningEngine(
         apiKeyProvider = { secretVault.getSecret(SecretKeys.GEMINI_API_KEY) },
         modelProvider = { _settings.value.geminiModel },
+        diagnostics = diagnostics,
+        onModelAutoSelected = { workingModel ->
+            updateSettings(_settings.value.copy(geminiModel = workingModel))
+        },
     )
     val openAiEngine = OpenAiCompatibleReasoningEngine(
         apiKeyProvider = { secretVault.getSecret(SecretKeys.OPENAI_API_KEY) },
         baseUrlProvider = { _settings.value.openAiBaseUrl },
         modelProvider = { _settings.value.openAiModel },
+        diagnostics = diagnostics,
     )
 
     val toolRegistry = ToolRegistry(SecurityPolicy())

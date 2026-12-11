@@ -110,35 +110,39 @@ class ToolRegistry(
                 buildJsonObject {
                     put("name", spec.name)
                     put("description", spec.description)
-                    put(
-                        "parameters",
-                        buildJsonObject {
-                            put("type", "OBJECT")
-                            put(
-                                "properties",
-                                buildJsonObject {
-                                    spec.parameters.forEach { param ->
-                                        put(
-                                            param.name,
-                                            buildJsonObject {
-                                                put("type", param.type.uppercase())
-                                                put("description", param.description)
-                                            },
-                                        )
-                                    }
-                                },
-                            )
-                            val requiredParams = spec.parameters.filter { it.required }
-                            if (requiredParams.isNotEmpty()) {
+                    // Gemini REST API rejects OBJECT schemas with empty `properties: {}` (HTTP 400 INVALID_ARGUMENT).
+                    // Omit `parameters` completely for parameterless tools.
+                    if (spec.parameters.isNotEmpty()) {
+                        put(
+                            "parameters",
+                            buildJsonObject {
+                                put("type", "OBJECT")
                                 put(
-                                    "required",
-                                    buildJsonArray {
-                                        requiredParams.forEach { add(JsonPrimitive(it.name)) }
+                                    "properties",
+                                    buildJsonObject {
+                                        spec.parameters.forEach { param ->
+                                            put(
+                                                param.name,
+                                                buildJsonObject {
+                                                    put("type", param.type.uppercase())
+                                                    put("description", param.description)
+                                                },
+                                            )
+                                        }
                                     },
                                 )
-                            }
-                        },
-                    )
+                                val requiredParams = spec.parameters.filter { it.required }
+                                if (requiredParams.isNotEmpty()) {
+                                    put(
+                                        "required",
+                                        buildJsonArray {
+                                            requiredParams.forEach { add(JsonPrimitive(it.name)) }
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
                 },
             )
         }

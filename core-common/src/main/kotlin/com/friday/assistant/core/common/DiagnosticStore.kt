@@ -21,7 +21,10 @@ data class DiagnosticEvent(
     val message: String,
 )
 
-class DiagnosticStore(private val maxEntries: Int = 300) {
+class DiagnosticStore(
+    private val maxEntries: Int = 300,
+    private val logSink: ((DiagnosticLevel, String, String) -> Unit)? = null,
+) {
     private val lock = Any()
     private val buffer = ArrayDeque<DiagnosticEvent>(maxEntries)
     private val _events = MutableStateFlow<List<DiagnosticEvent>>(emptyList())
@@ -35,6 +38,7 @@ class DiagnosticStore(private val maxEntries: Int = 300) {
             tag = tag,
             message = sanitized,
         )
+        runCatching { logSink?.invoke(level, tag, sanitized) }
         synchronized(lock) {
             if (buffer.size >= maxEntries) {
                 buffer.removeFirst()
