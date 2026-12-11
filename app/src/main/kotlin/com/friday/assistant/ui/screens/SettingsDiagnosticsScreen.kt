@@ -40,7 +40,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.friday.assistant.FridayUiState
@@ -83,6 +85,7 @@ fun SettingsDiagnosticsScreen(
     var valorantKeyDraft by remember { mutableStateOf("") }
     var logsCopiedNotice by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
 
     LazyColumn(
         modifier = Modifier
@@ -111,7 +114,10 @@ fun SettingsDiagnosticsScreen(
                         }
                         FilterChip(
                             selected = uiState.settings.themePreset == preset,
-                            onClick = { onUpdateSettings { it.copy(themePreset = preset) } },
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onUpdateSettings { it.copy(themePreset = preset) }
+                            },
                             leadingIcon = {
                                 Box(
                                     modifier = Modifier

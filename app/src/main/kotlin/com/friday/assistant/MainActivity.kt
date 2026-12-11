@@ -14,6 +14,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -90,8 +96,15 @@ class MainActivity : ComponentActivity() {
                         .fillMaxSize()
                         .imePadding(),
                 ) {
-                    when (uiState.selectedTab) {
-                        FridayTab.HUD -> HudScreen(
+                    AnimatedContent(
+                        targetState = uiState.selectedTab,
+                        transitionSpec = {
+                            (fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 28 }) togetherWith fadeOut(tween(180))
+                        },
+                        label = "main_nav_transition",
+                    ) { activeTab ->
+                        when (activeTab) {
+                            FridayTab.HUD -> HudScreen(
                             uiState = uiState,
                             onVisualizerTap = {
                                 val hasAudio = ContextCompat.checkSelfPermission(
@@ -182,6 +195,7 @@ class MainActivity : ComponentActivity() {
                             onSaveWebhook = viewModel::saveWebhook,
                             onDeleteWebhook = viewModel::deleteWebhook,
                         )
+                        }
                     }
                 }
             }

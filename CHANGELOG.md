@@ -2,6 +2,35 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.5.0-alpha.1] — Tailored Context Engine, Holographic Motion Polish & Full-Suite Verification
+
+### Tailored Personalization & Context-Aware Responses
+- **Personalized Context Engine (`FridayBrain.kt`, `FridayViewModel.kt`):**
+  - Injects home city (`defaultCity`), cached live ambient weather, saved personal memory facts, and active open notes/tasks directly into FRIDAY's context.
+  - Dynamically updates FRIDAY's Hero greeting with time of day, live local temperature/condition (e.g., *"Late session, boss. Bacolod City is 27° and clear sky. What are we diving into?"*), and open notes count.
+  - Strengthened FRIDAY's executive briefing persona: zero generic chatbot boilerplate, sharp insight-first answers, proactive multi-tool parallel synthesis (e.g., `"Catch me up"`), and specific contextual follow-ups tied directly to the answer.
+  - Added human-friendly live tool cues during multi-tool runs (e.g., *"Running 4 live checks in parallel, boss…"*).
+- **Dynamic Quick-Glance & Context-Tailored Follow-Up Chips (`HudScreen.kt`):**
+  - Hero quick-glance pills adapt dynamically to live city weather and saved memory facts (e.g., surfacing saved favorite Valorant teams automatically alongside `Catch me up`, `Valorant Updates`, `Steam PH & Free Drops`, and `Bacolod News`).
+  - Renders 2–3 context-tailored one-tap follow-up chips beneath the latest assistant reply based on the tools & topic just discussed.
+
+### UI Craft & Rich Fluid Animations
+- **Living Holographic Neural Core Motion (`FridayVisualizer.kt`):**
+  - Added 6 orbiting luminous micro-particles along tilted harmonic paths, concentric expanding acoustic/radar pulse shockwave rings during active states, spring-animated sizing between Hero (`212.dp`) and compact conversation mode (`90.dp`), and liquid color interpolation (`animateColorAsState`) across all 5 themes.
+- **Atmospheric Motion, Shimmer & Haptics (`HudScreen.kt`, `MainActivity.kt`, `ControlCenterScreen.kt`, `WorldMonitorScreen.kt`):**
+  - Added gently drifting dual-nebula OLED ambient background glow.
+  - Added a sweeping frosted-glass **Thinking Shimmer Card** displaying live tool progress while FRIDAY works.
+  - Added `AnimatedContent` screen transitions between HUD, Briefing, and Settings tabs, `animateItem()` spring placement on message & briefing cards, expandable trace animations, and tactile haptic feedback.
+- **Briefing Valorant Live Pulse (`WorldMonitorScreen.kt`):**
+  - Added a live **Valorant · Live Patch & VCT Pulse** card alongside **Gaming Hub · Live Drops & Steam PH** and parallel Bacolod/Negros, Philippines, and Asia headlines (all fetched concurrently).
+
+### Verified Results (`36` Unit Tests + Live Galaxy S24 Hardware Suite)
+- **Automated unit tests:** `36` unique JUnit tests passed (`0` failures) across all 9 modules.
+- **Live Galaxy S24 hardware verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - Verified tailored live greeting (`Bacolod City is 27° and clear sky`), orbiting core particles, and live **Thinking Shimmer Card** (`Running 4 live checks in parallel, boss...`).
+  - Verified **4-tool single-round parallel synthesis** (`get_weather` + `web_research` + `valorant_esports` + `gaming_community`) producing a crisp, zero-boilerplate executive briefing covering Bacolod weather, local Bacolod news, Valorant Patch 13.11 + VLR.gg roster updates, and Steam PH `₱` deals — spoken aloud via `gemini-2.5-flash-preview-tts/Aoede` (`3.01 MB` 24 kHz PCM, 1 request, zero errors).
+  - Verified context-tailored follow-up chips (`Gaming & free drops`, `Top Valorant Twitch`, `Set 15m match timer`), full Briefing Hub (**Valorant Live Pulse** + **Gaming Hub** + **Bacolod & Negros / Philippines / Asia & World**), and live `Arc Cyan` ↔ `Cyber Violet` theme morphing.
+
 ## [1.4.0-alpha.1] — Cyber Violet Living Neural Core HUD, Multi-Theme Engine & Live Gaming/Valorant Hub
 
 ### Redesigned UI & Live Theme System

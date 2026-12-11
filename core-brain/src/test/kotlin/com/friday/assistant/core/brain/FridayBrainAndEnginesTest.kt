@@ -431,4 +431,31 @@ class FridayBrainAndEnginesTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `friday brain builds tailored greeting and injects home city, notes, memory, and weather into system prompt`() {
+        val brain = FridayBrain(ToolRegistry(), geminiEngine = OfflineLocalReasoningEngine(), openAiEngine = OfflineLocalReasoningEngine())
+        val settings = AssistantSettings(userNickname = "boss", defaultCity = "Bacolod City")
+
+        val lateGreeting = brain.buildGreeting(settings, hourOfDay = 2, weatherBrief = "27° and clear", openNotesCount = 2)
+        assertTrue(lateGreeting.contains("Bacolod City is 27° and clear"))
+        assertTrue(lateGreeting.contains("2 open notes"))
+
+        val prompt = brain.buildSystemPrompt(
+            settings = settings,
+            capabilities = DeviceCapabilities.genericFallback(),
+            memoryFacts = listOf(com.friday.assistant.core.common.MemoryFact(key = "favorite_team", value = "Paper Rex")),
+            activeNotes = listOf(
+                com.friday.assistant.core.common.NoteItem(title = "Buy coffee beans", isDone = false),
+                com.friday.assistant.core.common.NoteItem(title = "Completed item", isDone = true),
+            ),
+            cachedWeatherBrief = "27°C, Partly cloudy",
+        )
+        assertTrue(prompt.contains("Home city: Bacolod City"))
+        assertTrue(prompt.contains("27°C, Partly cloudy"))
+        assertTrue(prompt.contains("favorite_team: Paper Rex"))
+        assertTrue(prompt.contains("Buy coffee beans"))
+        assertFalse(prompt.contains("Completed item"))
+        assertTrue(prompt.contains("ZERO GENERIC FILLER"))
+    }
 }

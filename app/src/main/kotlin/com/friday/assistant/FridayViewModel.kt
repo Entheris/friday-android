@@ -73,6 +73,7 @@ data class FridayUiState(
     val recentNotifications: List<CapturedNotification> = emptyList(),
     val worldMonitorSnapshot: WorldMonitorSnapshot? = null,
     val gamingSnapshot: GamingCommunitySnapshot? = null,
+    val valorantPulseSummary: String? = null,
     val latestWeather: WeatherReport? = null,
     val pendingConfirmation: ConfirmationRequest? = null,
     val availableTtsVoices: List<TtsVoiceOption> = emptyList(),
@@ -232,13 +233,26 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             container.latestWeather.collect { report ->
-                _uiState.update { it.copy(latestWeather = report) }
+                _uiState.update { state ->
+                    val updatedGreeting = if (state.messages.isEmpty() && state.assistantState == AssistantState.IDLE) {
+                        buildTailoredGreeting(state.settings, report, state.notes)
+                    } else {
+                        state.liveCaption
+                    }
+                    state.copy(latestWeather = report, liveCaption = updatedGreeting)
+                }
             }
         }
 
         viewModelScope.launch {
             container.latestGamingSnapshot.collect { snap ->
                 _uiState.update { it.copy(gamingSnapshot = snap) }
+            }
+        }
+
+        viewModelScope.launch {
+            container.latestValorantPulse.collect { pulse ->
+                _uiState.update { it.copy(valorantPulseSummary = pulse) }
             }
         }
 
@@ -266,12 +280,18 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             val facts = container.eventStore.listFacts()
             val notes = container.eventStore.listNotes()
             val hooks = container.eventStore.listWebhooks()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                val updatedGreeting = if (msgs.isEmpty() && state.assistantState == AssistantState.IDLE) {
+                    buildTailoredGreeting(state.settings, state.latestWeather, notes)
+                } else {
+                    state.liveCaption
+                }
+                state.copy(
                     messages = msgs,
                     memoryFacts = facts,
                     notes = notes,
                     webhooks = hooks,
+                    liveCaption = updatedGreeting,
                 )
             }
         }
@@ -347,8 +367,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
             val caps = container.probeCapabilities()
             val facts = container.eventStore.listFacts()
+            val notes = container.eventStore.listNotes()
             val settings = container.settingsFlow.value
             val history = _uiState.value.messages.dropLast(1)
+            val weatherBrief = _uiState.value.latestWeather?.let {
+                "${String.format("%.0f", it.temperatureC)}°C, ${it.condition}"
+            }
 
             val turnResult = container.brain.handleUserTurn(
                 userPrompt = if (audioClip != null && text.isEmpty()) {
@@ -360,6 +384,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 memoryFacts = facts,
                 settings = settings,
                 capabilities = caps,
+                activeNotes = notes,
+                cachedWeatherBrief = weatherBrief,
                 visualFrame = attachedFrame,
                 audioClip = audioClip,
                 onStatusUpdate = { status ->
@@ -392,6 +418,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 memoryFacts = container.eventStore.listFacts(),
                 settings = container.settingsFlow.value,
                 capabilities = container.probeCapabilities(),
+                activeNotes = container.eventStore.listNotes(),
+                cachedWeatherBrief = _uiState.value.latestWeather?.let {
+                    "${String.format("%.0f", it.temperatureC)}°C, ${it.condition}"
+                },
                 onStatusUpdate = { status -> _uiState.update { it.copy(liveCaption = status) } },
             )
             handleBrainResult(result)
@@ -455,14 +485,30 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         container.voiceController.stopSpeaking()
         viewModelScope.launch {
             container.eventStore.clearMessages()
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     messages = emptyList(),
                     assistantState = AssistantState.IDLE,
-                    liveCaption = container.brain.buildGreeting(container.settingsFlow.value),
+                    liveCaption = buildTailoredGreeting(container.settingsFlow.value, state.latestWeather, state.notes),
                 )
             }
         }
+    }
+
+    private fun buildTailoredGreeting(
+        settings: AssistantSettings,
+        weather: WeatherReport?,
+        notes: List<NoteItem>,
+    ): String {
+        val weatherTag = weather?.let {
+            "${String.format("%.0f", it.temperatureC)}° and ${it.condition.lowercase()}"
+        }
+        val openCount = notes.count { !it.isDone }
+        return container.brain.buildGreeting(
+            settings = settings,
+            weatherBrief = weatherTag,
+            openNotesCount = openCount,
+        )
     }
 
     // --- Voice, Owner Voice Lock & Wake Word ---
@@ -862,9 +908,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 val newsJob = if (s.optInWorldMonitor) async { container.refreshWorldMonitorDirect() } else null
                 val weatherJob = if (s.optInWeather) async { container.refreshWeatherDirect(s.defaultCity) } else null
                 val gamingJob = if (s.optInGamingCommunity) async { container.refreshGamingCommunityDirect() } else null
+                val valJob = if (s.optInValorant) async { container.refreshValorantPulseDirect() } else null
                 newsJob?.await()
                 weatherJob?.await()
                 gamingJob?.await()
+                valJob?.await()
             }
             _uiState.update { it.copy(isRefreshingMonitor = false) }
         }

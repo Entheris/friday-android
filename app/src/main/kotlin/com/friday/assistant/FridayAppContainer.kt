@@ -98,6 +98,9 @@ class FridayAppContainer(context: Context) {
     private val _latestGamingSnapshot = MutableStateFlow<GamingCommunitySnapshot?>(null)
     val latestGamingSnapshot: StateFlow<GamingCommunitySnapshot?> = _latestGamingSnapshot.asStateFlow()
 
+    private val _latestValorantPulse = MutableStateFlow<String?>(null)
+    val latestValorantPulse: StateFlow<String?> = _latestValorantPulse.asStateFlow()
+
     val weatherClient = OpenMeteoWeatherClient()
     val worldMonitorClient = WorldMonitorClient()
     val webResearchClient = WebResearchClient()
@@ -649,6 +652,12 @@ class FridayAppContainer(context: Context) {
         val snap = gamingCommunityClient.fetchSnapshot()
         _latestGamingSnapshot.value = snap
         return snap
+    }
+
+    suspend fun refreshValorantPulseDirect(): Result<String> {
+        val res = valorantClient.fetchMatches(focus = "all")
+        res.onSuccess { _latestValorantPulse.value = it }
+        return res
     }
 
     fun release() {

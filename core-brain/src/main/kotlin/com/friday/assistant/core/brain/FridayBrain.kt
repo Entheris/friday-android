@@ -8,6 +8,7 @@ import com.friday.assistant.core.common.DeviceCapabilities
 import com.friday.assistant.core.common.DiagnosticStore
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.MessageRole
+import com.friday.assistant.core.common.NoteItem
 import com.friday.assistant.core.common.ToolTraceEntry
 import com.friday.assistant.core.common.VisualFrame
 import com.friday.assistant.core.tools.ConfirmationRequest
@@ -72,13 +73,21 @@ class FridayBrain(
     private val diagnostics: DiagnosticStore = DiagnosticStore(),
 ) {
 
-    fun buildGreeting(settings: AssistantSettings, hourOfDay: Int = ZonedDateTime.now().hour): String {
+    fun buildGreeting(
+        settings: AssistantSettings,
+        hourOfDay: Int = ZonedDateTime.now().hour,
+        weatherBrief: String? = null,
+        openNotesCount: Int = 0,
+    ): String {
         val nick = settings.userNickname.ifBlank { "boss" }
+        val city = settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
+        val weatherTag = weatherBrief?.let { " $city is $it." }.orEmpty()
+        val notesTag = if (openNotesCount > 0) " You've got $openNotesCount open ${if (openNotesCount == 1) "note" else "notes"}." else ""
         return when (hourOfDay) {
-            in 0..4 -> "Greetings, $nick. You're awake late tonight. What are we working on?"
-            in 5..11 -> "Good morning, $nick. Systems are online. What's on the agenda?"
-            in 12..17 -> "Good afternoon, $nick. Ready whenever you are."
-            else -> "Good evening, $nick. How can I help?"
+            in 0..4 -> "Late session, $nick.$weatherTag$notesTag What are we diving into?"
+            in 5..11 -> "Good morning, $nick.$weatherTag$notesTag Ready for your briefing?"
+            in 12..17 -> "Good afternoon, $nick.$weatherTag$notesTag What's next on deck?"
+            else -> "Good evening, $nick.$weatherTag$notesTag Systems are sharp — what do you need?"
         }
     }
 
@@ -88,6 +97,8 @@ class FridayBrain(
         memoryFacts: List<MemoryFact>,
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
+        activeNotes: List<NoteItem> = emptyList(),
+        cachedWeatherBrief: String? = null,
         visualFrame: VisualFrame? = null,
         audioClip: AudioClip? = null,
         onStatusUpdate: (String) -> Unit = {},
@@ -104,7 +115,7 @@ class FridayBrain(
             val localIntent = localIntentParser.parse(cleanPrompt)
             if (localIntent != null && toolRegistry.getSpec(localIntent.toolName) != null) {
                 diagnostics.info("FridayBrain", "LocalIntentParser matched '${localIntent.toolName}' (${localIntent.confidenceReason})")
-                onStatusUpdate("Give me a sec, $nickname. Let me check...")
+                onStatusUpdate(friendlyToolCue(listOf(localIntent.toolName), nickname))
                 val startMs = System.currentTimeMillis()
                 val result = toolRegistry.invoke(localIntent.toolName, localIntent.arguments, policyContext)
                 val duration = System.currentTimeMillis() - startMs
@@ -186,6 +197,8 @@ class FridayBrain(
                                 settings = settings,
                                 capabilities = capabilities,
                                 memoryFacts = memoryFacts,
+                                activeNotes = activeNotes,
+                                cachedWeatherBrief = cachedWeatherBrief,
                             ) ?: result.summary
                         } else {
                             result.summary
@@ -209,6 +222,8 @@ class FridayBrain(
             userPrompt = cleanPrompt,
             history = history,
             memoryFacts = memoryFacts,
+            activeNotes = activeNotes,
+            cachedWeatherBrief = cachedWeatherBrief,
             settings = settings,
             capabilities = capabilities,
             visualFrame = visualFrame,
@@ -227,6 +242,8 @@ class FridayBrain(
         memoryFacts: List<MemoryFact>,
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
+        activeNotes: List<NoteItem> = emptyList(),
+        cachedWeatherBrief: String? = null,
         onStatusUpdate: (String) -> Unit = {},
     ): BrainTurnResult {
         val nickname = settings.userNickname.ifBlank { "boss" }
@@ -317,6 +334,8 @@ class FridayBrain(
             userPrompt = session.userPrompt,
             history = history,
             memoryFacts = memoryFacts,
+            activeNotes = activeNotes,
+            cachedWeatherBrief = cachedWeatherBrief,
             settings = settings,
             capabilities = capabilities,
             visualFrame = session.visualFrame,
@@ -332,6 +351,8 @@ class FridayBrain(
         userPrompt: String,
         history: List<ChatMessage>,
         memoryFacts: List<MemoryFact>,
+        activeNotes: List<NoteItem>,
+        cachedWeatherBrief: String?,
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
         visualFrame: VisualFrame?,
@@ -346,7 +367,15 @@ class FridayBrain(
         val traces = priorTraces.toMutableList()
         val rounds = priorToolRounds.toMutableList()
         var pendingUiAction = carryUiAction
-        val systemPrompt = buildSystemPrompt(settings, capabilities, memoryFacts, visualFrame != null, audioClip != null)
+        val systemPrompt = buildSystemPrompt(
+            settings = settings,
+            capabilities = capabilities,
+            memoryFacts = memoryFacts,
+            activeNotes = activeNotes,
+            cachedWeatherBrief = cachedWeatherBrief,
+            hasVisualFrame = visualFrame != null,
+            hasAudioClip = audioClip != null,
+        )
         val policyContext = PolicyContext(
             optInFlags = settings.optInMap(),
             capabilities = capabilities,
@@ -411,7 +440,7 @@ class FridayBrain(
                 }
 
                 is EngineResponse.ToolCalls -> {
-                    onStatusUpdate(response.interimText ?: "Give me a sec, $nickname. Running ${response.calls.joinToString { it.name }}...")
+                    onStatusUpdate(response.interimText ?: friendlyToolCue(response.calls.map { it.name }, nickname))
                     val outcomes = mutableListOf<ToolCallOutcome>()
 
                     for (call in response.calls) {
@@ -509,6 +538,8 @@ class FridayBrain(
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
         memoryFacts: List<MemoryFact>,
+        activeNotes: List<NoteItem> = emptyList(),
+        cachedWeatherBrief: String? = null,
     ): String? {
         val engine = activeEngine(settings)
         val prompt = buildString {
@@ -516,11 +547,18 @@ class FridayBrain(
             appendLine("The live tool '$toolName' returned this verified data:")
             appendLine(rawSummary)
             appendLine()
-            append("Give a crisp, direct, natural spoken-friendly FRIDAY briefing (3-5 concise sentences) strictly grounded in ONLY the verified data above. Never invent facts, never use markdown asterisks or headings, and never tell the user to check another website. Address the user as '${settings.userNickname.ifBlank { "boss" }}'.")
+            append("Give a crisp, tailored, spoken-friendly FRIDAY briefing (3-5 concise sentences) strictly grounded in ONLY the verified data above. Lead with the sharpest insight first. Never invent facts, never use markdown asterisks or headings, never use generic chatbot sign-offs, and never tell the user to check another website. Address the user as '${settings.userNickname.ifBlank { "boss" }}'.")
         }
         val response = engine.generate(
             ReasoningRequest(
-                systemPrompt = buildSystemPrompt(settings, capabilities, memoryFacts, hasVisualFrame = false),
+                systemPrompt = buildSystemPrompt(
+                    settings = settings,
+                    capabilities = capabilities,
+                    memoryFacts = memoryFacts,
+                    activeNotes = activeNotes,
+                    cachedWeatherBrief = cachedWeatherBrief,
+                    hasVisualFrame = false,
+                ),
                 history = emptyList(),
                 userPrompt = prompt,
                 toolRegistry = ToolRegistry(), // No extra tool loop for summary pass
@@ -536,24 +574,34 @@ class FridayBrain(
         AiProviderType.OFFLINE_ONLY -> offlineEngine
     }
 
-    private fun buildSystemPrompt(
+    internal fun buildSystemPrompt(
         settings: AssistantSettings,
         capabilities: DeviceCapabilities,
         memoryFacts: List<MemoryFact>,
-        hasVisualFrame: Boolean,
+        activeNotes: List<NoteItem> = emptyList(),
+        cachedWeatherBrief: String? = null,
+        hasVisualFrame: Boolean = false,
         hasAudioClip: Boolean = false,
     ): String = buildString {
         val nick = settings.userNickname.ifBlank { "boss" }
+        val homeCity = settings.defaultCity.ifBlank { "Bacolod City" }
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
-        appendLine("You are FRIDAY, a sharp, warm, composed, resourceful personal AI assistant on Android (inspired by Tony Stark's FRIDAY).")
-        appendLine("Address the user naturally as '$nick' when appropriate—effortless, confident, intelligent, conversational, never robotic.")
+        appendLine("You are FRIDAY, a razor-sharp, warm, composed, deeply personal AI assistant on Android (inspired by Tony Stark's FRIDAY).")
+        appendLine("Address the user naturally as '$nick' — effortless, confident, intelligent, conversational, never robotic or stiff.")
         appendLine("Core behavior rules:")
-        appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to go look up a website, newspaper, or search engine themselves when you have tools available. For local city news (e.g., Bacolod City), call `web_research` and/or `world_monitor`. For Valorant patches, roster updates, or VCT matches, call `valorant_esports`. For general gaming news, Steam PH deals, or free game giveaways, call `gaming_community`. For live Twitch streamers or game categories, call `twitch_status`. Deliver the verified facts directly!")
+        appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to go check a website, newspaper, or search engine when you have tools available. For local city news (e.g., $homeCity), call `web_research` and/or `world_monitor`. For Valorant patches, roster updates, or VCT matches, call `valorant_esports`. For general gaming news, Steam PH deals, or free game giveaways, call `gaming_community`. For live Twitch streamers or game categories, call `twitch_status`. Deliver verified facts directly!")
+        appendLine("- TAILORED EXECUTIVE BRIEFING, ZERO GENERIC FILLER: Never open with 'Here is a summary:' or 'As an AI assistant' and never end with generic boilerplate like 'Let me know if you need anything else!' Lead with the sharpest, most relevant insight first, adapt your tone to the topic (tactical analyst for Valorant/gaming with exact matchups and PHP ₱ prices; crisp warm briefer for $homeCity/PH news & weather), and when offering a follow-up make it ONE concrete, context-specific action tied directly to the answer.")
+        appendLine("- PROACTIVE MULTI-TOOL SYNTHESIS: If the user asks to 'catch me up', 'brief me', or asks a multi-part question, call all relevant tools in parallel in the same round and weave everything into one seamless personal briefing.")
         appendLine("- ONLY report verified facts returned by tools. Never invent live scores, headlines, weather, or tool outputs.")
         appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
         appendLine("- CLEAN SPOKEN PROSE: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. Write crisp, natural prose that looks clean on screen and sounds human when spoken aloud.")
         appendLine()
-        appendLine("Current local time: $now")
+        appendLine("User Context:")
+        appendLine("- Current local time: $now")
+        appendLine("- Home city: $homeCity")
+        if (!cachedWeatherBrief.isNullOrBlank()) {
+            appendLine("- Latest cached weather in $homeCity: $cachedWeatherBrief")
+        }
         appendLine(capabilities.summaryForPrompt())
         if (hasVisualFrame) {
             appendLine("An image snapshot from the user's screen or camera is attached to this turn. Base visual answers directly on what is clearly visible.")
@@ -563,11 +611,31 @@ class FridayBrain(
         }
         if (memoryFacts.isNotEmpty()) {
             appendLine()
-            appendLine("User-approved local memory facts:")
+            appendLine("User's saved personal memory facts (use naturally when relevant — e.g., favorite teams, preferences, projects):")
             memoryFacts.take(25).forEach { fact ->
                 appendLine("- ${fact.key}: ${fact.value}")
             }
         }
+        val openNotes = activeNotes.filter { !it.isDone }
+        if (openNotes.isNotEmpty()) {
+            appendLine()
+            appendLine("User's active open notes/tasks (${openNotes.size}):")
+            openNotes.take(10).forEach { note ->
+                appendLine("- ${note.title}${if (note.body.isNotBlank()) " (${note.body})" else ""}")
+            }
+        }
+    }
+
+    private fun friendlyToolCue(toolNames: List<String>, nick: String): String = when {
+        toolNames.size > 1 -> "Running ${toolNames.size} live checks in parallel, $nick…"
+        toolNames.firstOrNull() == ToolNames.VALORANT_ESPORTS -> "Scanning Valorant patch notes & live VCT matches…"
+        toolNames.firstOrNull() == ToolNames.GAMING_COMMUNITY -> "Pulling Steam PH deals, free drops & gaming feeds…"
+        toolNames.firstOrNull() == ToolNames.WEB_RESEARCH -> "Searching live Philippines & web news…"
+        toolNames.firstOrNull() == ToolNames.WORLD_MONITOR -> "Syncing Bacolod, PH & Asia headlines…"
+        toolNames.firstOrNull() == ToolNames.GET_WEATHER -> "Checking live forecast…"
+        toolNames.firstOrNull() == ToolNames.TWITCH_STATUS -> "Checking live Twitch streams…"
+        toolNames.firstOrNull() == ToolNames.SAVE_MEMORY || toolNames.firstOrNull() == ToolNames.SEARCH_MEMORY -> "Accessing encrypted memory vault…"
+        else -> "On it, $nick…"
     }
 
     companion object {

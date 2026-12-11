@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -78,9 +78,18 @@ fun WorldMonitorScreen(
     }
     val freeDrops = uiState.gamingSnapshot?.freeDrops.orEmpty()
     val steamHighlights = uiState.gamingSnapshot?.steamHighlights.orEmpty()
-    val categories = remember(allHeadlines, freeDrops, steamHighlights) {
+    val valorantLines = remember(uiState.valorantPulseSummary) {
+        uiState.valorantPulseSummary
+            ?.lineSequence()
+            ?.map { it.trim() }
+            ?.filter { it.startsWith("Valorant Live Patch") || it.startsWith("- ") }
+            ?.take(4)
+            ?.toList()
+            .orEmpty()
+    }
+    val categories = remember(allHeadlines, freeDrops, steamHighlights, valorantLines) {
         val base = allHeadlines.map { it.category }.distinct().toMutableList()
-        if ((freeDrops.isNotEmpty() || steamHighlights.isNotEmpty()) && "Gaming" !in base) {
+        if ((freeDrops.isNotEmpty() || steamHighlights.isNotEmpty() || valorantLines.isNotEmpty()) && "Gaming" !in base) {
             base.add("Gaming")
         }
         listOf("All") + base
@@ -308,14 +317,42 @@ fun WorldMonitorScreen(
                     }
                 }
 
+                // Valorant Live Pulse Card when viewing Gaming or All
+                if ((selectedCategory == "Gaming" || selectedCategory == "All") && valorantLines.isNotEmpty()) {
+                    item(key = "valorant_live_pulse") {
+                        Surface(
+                            onClick = { onAskFridayAboutHeadline("Give me the full Valorant patch, roster news, and upcoming VCT matches breakdown") },
+                            color = FridayColors.GlassFill,
+                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text("Valorant · Live Patch & VCT Pulse", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
+                                valorantLines.forEach { line ->
+                                    Text(
+                                        text = line.removePrefix("- "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (line.startsWith("Valorant Live Patch")) FridayColors.AccentSoft else FridayColors.TextSecondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Gaming Community Highlights (Free Game Drops + Steam PH Deals) when viewing Gaming or All
                 if ((selectedCategory == "Gaming" || selectedCategory == "All") && (freeDrops.isNotEmpty() || steamHighlights.isNotEmpty())) {
-                    item {
+                    item(key = "gaming_hub_card") {
                         Surface(
                             color = FridayColors.GlassFill,
                             shape = RoundedCornerShape(20.dp),
                             border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Gaming Hub · Live Drops & Steam PH", style = MaterialTheme.typography.titleMedium, color = FridayColors.Accent)
@@ -357,13 +394,15 @@ fun WorldMonitorScreen(
                         )
                     }
                 } else {
-                    items(visibleHeadlines) { h ->
+                    itemsIndexed(visibleHeadlines, key = { idx, h -> "$idx:${h.source}:${h.title}" }) { _, h ->
                         Surface(
                             onClick = { onAskFridayAboutHeadline("Summarize and give me context on this headline: ${h.title}") },
                             color = FridayColors.HudCard,
                             shape = RoundedCornerShape(18.dp),
                             border = BorderStroke(0.75.dp, FridayColors.HudBorder),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .animateItem(),
                         ) {
                             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

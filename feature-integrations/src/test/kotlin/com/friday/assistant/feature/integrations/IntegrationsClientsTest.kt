@@ -379,4 +379,40 @@ class IntegrationsClientsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `twitch client resolves game category id before fetching game streams and supports testConnection`() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().startsWith("/helix/games") -> MockResponse().setResponseCode(200).setBody(
+                    """{"data":[{"id":"516575","name":"VALORANT"}]}""",
+                )
+                request.path.orEmpty().contains("game_id=516575") -> MockResponse().setResponseCode(200).setBody(
+                    """{"data":[{"user_name":"FNS","game_name":"VALORANT","title":"VCT Watchparty","viewer_count":28400}]}""",
+                )
+                request.path.orEmpty().startsWith("/helix/streams") -> MockResponse().setResponseCode(200).setBody(
+                    """{"data":[{"user_name":"Caedrel","game_name":"League of Legends","title":"Live","viewer_count":61000}]}""",
+                )
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = TwitchClient(
+                clientIdProvider = { "cid-1" },
+                accessTokenProvider = { "tok-1" },
+                baseUrl = server.url("/helix").toString(),
+            )
+            val gameRes = client.checkStreamOrTopLive(gameName = "VALORANT")
+            assertTrue(gameRes.isSuccess)
+            assertTrue(gameRes.getOrThrow().contains("FNS playing VALORANT (28400 viewers)"))
+
+            val testRes = client.testConnection()
+            assertTrue(testRes.isSuccess)
+            assertTrue(testRes.getOrThrow().contains("Twitch Helix connected!"))
+        } finally {
+            server.shutdown()
+        }
+    }
 }

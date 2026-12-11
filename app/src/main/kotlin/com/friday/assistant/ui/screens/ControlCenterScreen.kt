@@ -1,5 +1,10 @@
 package com.friday.assistant.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -109,8 +114,13 @@ fun ControlCenterScreen(
         }
 
         Box(modifier = Modifier.weight(1f)) {
-            when (section) {
-                ControlSection.VOICE_AI -> SettingsDiagnosticsScreen(
+            AnimatedContent(
+                targetState = section,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+                label = "control_section_transition",
+            ) { currentSection ->
+                when (currentSection) {
+                    ControlSection.VOICE_AI -> SettingsDiagnosticsScreen(
                     uiState = uiState,
                     onUpdateSettings = onUpdateSettings,
                     onSaveSecret = onSaveSecret,
@@ -147,6 +157,7 @@ fun ControlCenterScreen(
                     onSaveWebhook = onSaveWebhook,
                     onDeleteWebhook = onDeleteWebhook,
                 )
+                }
             }
         }
     }

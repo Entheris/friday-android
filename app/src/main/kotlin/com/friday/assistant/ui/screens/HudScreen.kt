@@ -2,8 +2,17 @@ package com.friday.assistant.ui.screens
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -37,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.ScreenShare
 import androidx.compose.material.icons.automirrored.filled.StopScreenShare
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
@@ -72,7 +82,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontStyle
@@ -88,14 +100,18 @@ import com.friday.assistant.FridayUiState
 import com.friday.assistant.core.common.AssistantState
 import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.MessageRole
+import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.feature.vision.ProjectionLifecycleState
 import com.friday.assistant.ui.components.FridayVisualizer
 import com.friday.assistant.ui.theme.FridayColors
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Living Neural Core HUD.
- * Deep space radial ambient glow, holographic neural core centerpiece, live quick-glance glass pills
- * (Bacolod weather, Valorant, Gaming Hub, News), frosted-glass conversation cards, and floating glass dock.
+ * Animated drifting cyber-nebula backdrop, holographic neural core centerpiece, frosted smoked-glass cards,
+ * live shimmer thinking telemetry, memory-aware quick-glance pills, and context-tailored follow-up actions.
  */
 @Composable
 fun HudScreen(
@@ -114,39 +130,79 @@ fun HudScreen(
     var inputText by remember { mutableStateOf("") }
     var attachMenuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
 
-    LaunchedEffect(uiState.messages.size) {
-        if (uiState.messages.isNotEmpty()) {
-            listState.animateScrollToItem(uiState.messages.lastIndex)
+    val isThinking = uiState.assistantState == AssistantState.THINKING
+
+    LaunchedEffect(uiState.messages.size, isThinking) {
+        val targetIndex = (uiState.messages.size + if (isThinking) 1 else 0) - 1
+        if (targetIndex >= 0) {
+            listState.animateScrollToItem(targetIndex)
         }
     }
 
     val isScreenSharing = uiState.projectionStatus.state == ProjectionLifecycleState.ACTIVE ||
         uiState.projectionStatus.state == ProjectionLifecycleState.STARTING_FOREGROUND
     val hasMessages = uiState.messages.isNotEmpty()
-    val ambientColor = FridayColors.AmbientGlow
-    val secondaryColor = FridayColors.AccentSecondary
-    val voidBlack = FridayColors.VoidBlack
+
+    // Gently drifting ambient nebula glow animation
+    val bgTransition = rememberInfiniteTransition(label = "hud_aurora")
+    val auroraPhase by bgTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = (2 * PI).toFloat(),
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 14000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "aurora_phase",
+    )
+
+    val ambientColor by animateColorAsState(FridayColors.AmbientGlow, tween(450), label = "hud_amb")
+    val secondaryColor by animateColorAsState(FridayColors.AccentSecondary, tween(450), label = "hud_sec")
+    val voidBlack by animateColorAsState(FridayColors.VoidBlack, tween(450), label = "hud_bg")
+
+    val followUpChips = remember(uiState.messages.lastOrNull()?.id, uiState.memoryFacts, uiState.settings.defaultCity) {
+        buildTailoredFollowUps(uiState)
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(voidBlack)
             .drawBehind {
-                // Atmospheric radial cyber-nebula backdrop anchored behind the Neural Core
-                val centerY = if (hasMessages) size.height * 0.16f else size.height * 0.36f
+                val baseCenterY = if (hasMessages) size.height * 0.16f else size.height * 0.35f
+                val driftX = cos(auroraPhase) * size.width * 0.08f
+                val driftY = sin(auroraPhase) * size.height * 0.03f
+                val primaryCenter = Offset(size.width * 0.5f + driftX, baseCenterY + driftY)
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
-                            ambientColor.copy(alpha = if (uiState.assistantState == AssistantState.IDLE) 0.20f else 0.30f),
-                            secondaryColor.copy(alpha = 0.08f),
+                            ambientColor.copy(alpha = if (uiState.assistantState == AssistantState.IDLE) 0.22f else 0.33f),
+                            secondaryColor.copy(alpha = 0.09f),
                             Color.Transparent,
                         ),
-                        center = Offset(size.width * 0.5f, centerY),
-                        radius = size.width * 0.92f,
+                        center = primaryCenter,
+                        radius = size.width * 0.95f,
                     ),
-                    radius = size.width * 0.92f,
-                    center = Offset(size.width * 0.5f, centerY),
+                    radius = size.width * 0.95f,
+                    center = primaryCenter,
+                )
+                // Secondary soft drifting counter-glow for OLED depth
+                val secondaryCenter = Offset(
+                    size.width * 0.25f - driftX * 1.4f,
+                    size.height * 0.78f - driftY * 1.2f,
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colors = listOf(
+                            secondaryColor.copy(alpha = 0.10f),
+                            Color.Transparent,
+                        ),
+                        center = secondaryCenter,
+                        radius = size.width * 0.65f,
+                    ),
+                    radius = size.width * 0.65f,
+                    center = secondaryCenter,
                 )
             },
     ) {
@@ -175,6 +231,7 @@ fun HudScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        val pulseAlpha = 0.65f + 0.35f * ((sin(auroraPhase * 3f) + 1f) * 0.5f)
                         Box(
                             modifier = Modifier
                                 .size(8.dp)
@@ -183,7 +240,7 @@ fun HudScreen(
                                     when (uiState.assistantState) {
                                         AssistantState.ERROR -> FridayColors.Crimson
                                         AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
-                                        else -> FridayColors.Accent
+                                        else -> FridayColors.Accent.copy(alpha = pulseAlpha)
                                     },
                                 ),
                         )
@@ -212,24 +269,37 @@ fun HudScreen(
                         GlassCircleButton(
                             icon = Icons.Default.Edit,
                             contentDescription = "New Chat",
-                            onClick = onNewChat,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onNewChat()
+                            },
                         )
                     }
                     GlassCircleButton(
                         icon = Icons.Default.Public,
                         contentDescription = "Briefing",
-                        onClick = { onOpenTab(FridayTab.WORLD_MONITOR) },
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenTab(FridayTab.WORLD_MONITOR)
+                        },
                     )
                     GlassCircleButton(
                         icon = Icons.Default.Tune,
                         contentDescription = "Settings",
-                        onClick = { onOpenTab(FridayTab.SETTINGS) },
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onOpenTab(FridayTab.SETTINGS)
+                        },
                     )
                 }
             }
 
-            // Dismissible frosted notice pill when actionable
-            AnimatedVisibility(visible = uiState.bannerMessage != null, enter = fadeIn(), exit = fadeOut()) {
+            // Dismissible frosted notice pill
+            AnimatedVisibility(
+                visible = uiState.bannerMessage != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 uiState.bannerMessage?.let { msg ->
                     Surface(
                         color = FridayColors.GlassFill,
@@ -257,7 +327,7 @@ fun HudScreen(
                 }
             }
 
-            // Main Canvas: Living Holographic Core Hero OR Compact Core + Frosted Glass Feed
+            // Main Canvas: Hero Living Core OR Compact Core + Frosted Conversation Feed
             if (!hasMessages) {
                 Box(
                     modifier = Modifier
@@ -273,24 +343,24 @@ fun HudScreen(
                             state = uiState.assistantState,
                             amplitude = uiState.amplitude,
                             onTap = onVisualizerTap,
-                            sizeDp = 208.dp,
+                            sizeDp = 212.dp,
                         )
                         Text(
                             text = uiState.liveCaption,
                             style = MaterialTheme.typography.headlineSmall.copy(
-                                fontSize = 21.sp,
+                                fontSize = 20.sp,
+                                lineHeight = 27.sp,
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = FridayColors.TextPrimary,
                             textAlign = TextAlign.Center,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                         )
 
-                        // Sleek state whisper badge
                         val stateLabel = when (uiState.assistantState) {
                             AssistantState.LISTENING -> "Listening…"
                             AssistantState.THINKING -> "Processing…"
-                            AssistantState.SPEAKING -> "Speaking · tap orb to interrupt"
+                            AssistantState.SPEAKING -> "Speaking · tap core to interrupt"
                             AssistantState.AWAITING_CONFIRMATION -> "Awaiting confirmation"
                             AssistantState.ERROR -> "Tap core to retry"
                             AssistantState.IDLE -> "Tap core to speak"
@@ -310,15 +380,17 @@ fun HudScreen(
                     }
                 }
 
-                // Live Quick-Glance Glass Pills (Weather, Valorant, Gaming Community, News)
+                // Dynamic Tailored Quick-Glance Glass Pills
                 QuickGlanceRow(
                     uiState = uiState,
-                    onSubmitText = onSubmitText,
+                    onSubmitText = { q ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onSubmitText(q)
+                    },
                     onOpenBriefing = { onOpenTab(FridayTab.WORLD_MONITOR) },
                 )
                 Spacer(Modifier.height(10.dp))
             } else {
-                // Compact live Neural Core + slim status ribbon above translucent conversation
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -330,7 +402,7 @@ fun HudScreen(
                         state = uiState.assistantState,
                         amplitude = uiState.amplitude,
                         onTap = onVisualizerTap,
-                        sizeDp = 88.dp,
+                        sizeDp = 90.dp,
                     )
                 }
 
@@ -343,25 +415,90 @@ fun HudScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     items(uiState.messages, key = { it.id }) { msg ->
-                        FrostedMessageCard(message = msg)
+                        Box(modifier = Modifier.animateItem()) {
+                            FrostedMessageCard(message = msg)
+                        }
+                    }
+
+                    // Live Shimmer Thinking Card while FRIDAY runs tools / reasons
+                    if (isThinking) {
+                        item(key = "thinking_shimmer") {
+                            Box(modifier = Modifier.animateItem()) {
+                                ThinkingShimmerCard(statusText = uiState.liveCaption)
+                            }
+                        }
+                    }
+
+                    // Context-Tailored One-Tap Follow-Up Chips right under latest assistant reply
+                    if (!isThinking && uiState.messages.lastOrNull()?.role == MessageRole.ASSISTANT && followUpChips.isNotEmpty()) {
+                        item(key = "follow_ups_${uiState.messages.last().id}") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
+                                    .padding(top = 2.dp)
+                                    .animateItem(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                followUpChips.forEach { (label, prompt) ->
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSubmitText(prompt)
+                                        },
+                                        shape = RoundedCornerShape(16.dp),
+                                        color = FridayColors.AccentDim.copy(alpha = 0.55f),
+                                        border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = FridayColors.Accent,
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = FridayColors.AccentSoft,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
 
             // Visual Context Pill when Screen Vision / Camera is active
-            if (isScreenSharing || uiState.latestVisualFrame != null) {
-                VisualContextPill(
-                    isScreenSharing = isScreenSharing,
-                    frameLabel = uiState.latestVisualFrame?.label ?: "Screen Vision active",
-                    frameBytes = uiState.latestVisualFrame?.jpegBytes,
-                    onStopScreenShare = onStopScreenShare,
-                    onClearFrame = onClearVisualFrame,
-                )
-                Spacer(Modifier.height(8.dp))
+            AnimatedVisibility(
+                visible = isScreenSharing || uiState.latestVisualFrame != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
+                Column {
+                    VisualContextPill(
+                        isScreenSharing = isScreenSharing,
+                        frameLabel = uiState.latestVisualFrame?.label ?: "Screen Vision active",
+                        frameBytes = uiState.latestVisualFrame?.jpegBytes,
+                        onStopScreenShare = onStopScreenShare,
+                        onClearFrame = onClearVisualFrame,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
             }
 
             // Frosted Vision & Hub Drawer toggled by '+'
-            AnimatedVisibility(visible = attachMenuOpen, enter = fadeIn(), exit = fadeOut()) {
+            AnimatedVisibility(
+                visible = attachMenuOpen,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically(),
+            ) {
                 Surface(
                     color = FridayColors.GlassFill,
                     shape = RoundedCornerShape(20.dp),
@@ -416,7 +553,7 @@ fun HudScreen(
                 }
             }
 
-            // Floating Frosted-Glass Composer Dock with Luminous Gradient Border
+            // Floating Frosted-Glass Composer Dock with Animated Luminous Gradient Border
             Surface(
                 color = FridayColors.GlassFill,
                 shape = RoundedCornerShape(28.dp),
@@ -426,7 +563,7 @@ fun HudScreen(
                         colors = listOf(
                             FridayColors.HudBorder,
                             FridayColors.GlassBorder,
-                            FridayColors.AccentSecondary.copy(alpha = 0.55f),
+                            FridayColors.AccentSecondary.copy(alpha = 0.6f),
                         ),
                     ),
                 ),
@@ -442,7 +579,10 @@ fun HudScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     IconButton(
-                        onClick = { attachMenuOpen = !attachMenuOpen },
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            attachMenuOpen = !attachMenuOpen
+                        },
                         modifier = Modifier.size(38.dp),
                     ) {
                         Icon(
@@ -476,6 +616,7 @@ fun HudScreen(
                             keyboardActions = KeyboardActions(
                                 onSend = {
                                     if (inputText.isNotBlank()) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onSubmitText(inputText)
                                         inputText = ""
                                     }
@@ -500,6 +641,7 @@ fun HudScreen(
                                 ),
                             )
                             .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 if (hasInput) {
                                     onSubmitText(inputText)
                                     inputText = ""
@@ -560,17 +702,129 @@ fun HudScreen(
 }
 
 @Composable
+private fun ThinkingShimmerCard(statusText: String) {
+    val shimmerTransition = rememberInfiniteTransition(label = "thinking_shimmer")
+    val shift by shimmerTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "shimmer_shift",
+    )
+
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(
+            FridayColors.GlassFill,
+            FridayColors.AccentDim.copy(alpha = 0.85f),
+            FridayColors.Accent.copy(alpha = 0.24f),
+            FridayColors.GlassFill,
+        ),
+        start = Offset(shift * 900f - 450f, 0f),
+        end = Offset(shift * 900f + 150f, 160f),
+    )
+
+    Surface(
+        color = Color.Transparent,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(0.85.dp, FridayColors.GlassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(shimmerBrush),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 15.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Default.AutoAwesome,
+                contentDescription = null,
+                tint = FridayColors.Accent,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = statusText.ifBlank { "Thinking…" },
+                style = MaterialTheme.typography.bodySmall,
+                color = FridayColors.AccentSoft,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+private fun buildTailoredFollowUps(uiState: FridayUiState): List<Pair<String, String>> {
+    val last = uiState.messages.lastOrNull() ?: return emptyList()
+    if (last.role != MessageRole.ASSISTANT || last.isError) return emptyList()
+
+    val city = uiState.settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
+    val tools = last.toolTrace.map { it.toolName }.toSet()
+    val lower = last.content.lowercase()
+    val favTeam = uiState.memoryFacts.firstOrNull {
+        it.key.contains("team", ignoreCase = true) || it.key.contains("valorant", ignoreCase = true)
+    }?.value?.take(24)
+
+    return when {
+        ToolNames.VALORANT_ESPORTS in tools || lower.contains("valorant") || lower.contains("vct") -> buildList {
+            if (!favTeam.isNullOrBlank()) {
+                add("$favTeam updates" to "Check the latest Valorant matches and news for $favTeam")
+            }
+            add("Gaming & free drops" to "What free PC games and Steam PH deals are live right now?")
+            add("Top Valorant Twitch" to "Check top live Valorant streams on Twitch")
+            add("Set 15m match timer" to "Set a timer for 15 minutes for match start")
+        }.take(3)
+
+        ToolNames.GAMING_COMMUNITY in tools || lower.contains("steam") || lower.contains("giveaway") -> listOf(
+            "Valorant Patch & VCT" to "Give me the latest Valorant patch version, roster news, and upcoming matches",
+            "Only free PC games" to "List all active free PC game giveaways right now",
+            "$city news" to "Give me the latest news in $city right now",
+        )
+
+        ToolNames.WEB_RESEARCH in tools || ToolNames.WORLD_MONITOR in tools || lower.contains(city.lowercase()) -> listOf(
+            "$city weather" to "What is the weather in ${uiState.settings.defaultCity}?",
+            "Valorant & Gaming" to "Catch me up on Valorant esports and Steam PH deals",
+            "PH national headlines" to "Give me today's top Philippines national news headlines",
+        )
+
+        ToolNames.GET_WEATHER in tools -> listOf(
+            "$city local news" to "Give me the latest news in $city right now",
+            "Valorant updates" to "Give me latest Valorant updates and matches",
+            "My open notes" to "List my notes",
+        )
+
+        ToolNames.SAVE_MEMORY in tools || ToolNames.ADD_NOTE in tools -> listOf(
+            "What do you remember?" to "What do you remember about me?",
+            "My open notes" to "List my notes",
+            "Full briefing" to "Catch me up on $city weather, local news, Valorant, and free games",
+        )
+
+        else -> listOf(
+            "Catch me up" to "Catch me up on $city weather, local news, Valorant updates, and Steam PH deals",
+            "Valorant & VCT" to "Give me the latest Valorant updates and esports matches",
+            "Free PC drops" to "What free PC games and Steam deals are available right now?",
+        )
+    }
+}
+
+@Composable
 private fun QuickGlanceRow(
     uiState: FridayUiState,
     onSubmitText: (String) -> Unit,
     onOpenBriefing: () -> Unit,
 ) {
     val w = uiState.latestWeather
+    val cityShort = uiState.settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
     val weatherLabel = if (w != null) {
-        "${uiState.settings.defaultCity.substringBefore(",")} · ${String.format("%.0f", w.temperatureC)}°"
+        "$cityShort · ${String.format("%.0f", w.temperatureC)}°"
     } else {
-        "${uiState.settings.defaultCity} weather"
+        "$cityShort weather"
     }
+    val favTeam = uiState.memoryFacts.firstOrNull {
+        it.key.contains("team", ignoreCase = true) || it.key.contains("valorant", ignoreCase = true)
+    }?.value?.take(20)
 
     Row(
         modifier = Modifier
@@ -578,6 +832,14 @@ private fun QuickGlanceRow(
             .horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        GlancePill(
+            icon = Icons.Default.AutoAwesome,
+            label = "Catch me up",
+            accent = FridayColors.Accent,
+            onClick = {
+                onSubmitText("Catch me up on $cityShort weather, local news, Valorant updates, and gaming deals")
+            },
+        )
         GlancePill(
             icon = Icons.Default.WbSunny,
             label = weatherLabel,
@@ -588,21 +850,27 @@ private fun QuickGlanceRow(
         )
         GlancePill(
             icon = Icons.Default.SportsEsports,
-            label = "Valorant Updates",
+            label = if (!favTeam.isNullOrBlank()) "$favTeam & VCT" else "Valorant Updates",
             accent = FridayColors.Accent,
-            onClick = { onSubmitText("give me latest valorant updates and esports matches") },
+            onClick = {
+                if (!favTeam.isNullOrBlank()) {
+                    onSubmitText("Give me latest Valorant updates, $favTeam news, and upcoming VCT matches")
+                } else {
+                    onSubmitText("give me latest valorant updates and esports matches")
+                }
+            },
         )
         GlancePill(
             icon = Icons.Default.SportsEsports,
-            label = "Gaming & Free Drops",
+            label = "Steam PH & Free Drops",
             accent = FridayColors.Emerald,
-            onClick = { onSubmitText("what is new in the gaming community and free games right now") },
+            onClick = { onSubmitText("what is new in the gaming community, Steam PH deals, and free games right now") },
         )
         GlancePill(
             icon = Icons.Default.Public,
-            label = "Bacolod News",
+            label = "$cityShort News",
             accent = FridayColors.AccentSoft,
-            onClick = { onSubmitText("give me the latest news in bacolod city right now") },
+            onClick = { onSubmitText("give me the latest news in ${uiState.settings.defaultCity} right now") },
         )
     }
 }
@@ -827,7 +1095,11 @@ private fun FrostedMessageCard(message: ChatMessage) {
                             .padding(start = 13.dp)
                             .clickable { expandTrace = !expandTrace },
                     )
-                    if (expandTrace) {
+                    AnimatedVisibility(
+                        visible = expandTrace,
+                        enter = fadeIn() + expandVertically(),
+                        exit = fadeOut() + shrinkVertically(),
+                    ) {
                         Surface(
                             color = FridayColors.HudSurface.copy(alpha = 0.85f),
                             shape = RoundedCornerShape(12.dp),

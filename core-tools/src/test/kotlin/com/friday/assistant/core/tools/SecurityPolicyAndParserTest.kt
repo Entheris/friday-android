@@ -141,4 +141,31 @@ class SecurityPolicyAndParserTest {
         assertTrue("Parameterless Gemini tool must omit empty parameters object: $noArgJson", !noArgJson.contains("\"parameters\""))
         assertTrue("Parameterized Gemini tool must include parameters object: $withArgJson", withArgJson.contains("\"seconds\""))
     }
+
+    @Test
+    fun `local intent parser covers notes, weather, flashlight, calculator, and memory recall`() {
+        val parser = LocalIntentParser()
+
+        val note = parser.parse("Add a note buy coffee beans")
+        assertEquals(ToolNames.ADD_NOTE, note?.toolName)
+        assertEquals("buy coffee beans", note?.arguments?.get("title"))
+
+        val listNotes = parser.parse("list notes")
+        assertEquals(ToolNames.LIST_NOTES, listNotes?.toolName)
+
+        val weather = parser.parse("What is the weather in Tokyo?")
+        assertEquals(ToolNames.GET_WEATHER, weather?.toolName)
+        assertEquals("Tokyo", weather?.arguments?.get("city"))
+
+        val torch = parser.parse("Turn on flashlight")
+        assertEquals(ToolNames.TOGGLE_FLASHLIGHT, torch?.toolName)
+        assertEquals("true", torch?.arguments?.get("state"))
+
+        val calc = parser.parse("calculate (125 * 8) + 42")
+        assertEquals(ToolNames.CALCULATE, calc?.toolName)
+        assertEquals(1042.0, SafeMathEvaluator.evaluate(calc!!.arguments["expression"]!!).getOrThrow(), 0.001)
+
+        val recall = parser.parse("what do you remember about me?")
+        assertEquals(ToolNames.SEARCH_MEMORY, recall?.toolName)
+    }
 }
