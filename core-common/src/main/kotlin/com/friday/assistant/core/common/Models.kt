@@ -160,6 +160,7 @@ enum class ThemePreset(val label: String, val subtitle: String) {
 
 @Serializable
 enum class VoiceEngineMode(val label: String) {
+    ELEVENLABS_NEURAL("ElevenLabs"),
     GEMINI_NEURAL("Neural (Gemini)"),
     OPENAI_NEURAL("Neural (OpenAI)"),
     SYSTEM_OFFLINE("Device TTS"),
@@ -207,6 +208,9 @@ data class AssistantSettings(
     val voiceEngineMode: VoiceEngineMode = VoiceEngineMode.GEMINI_NEURAL,
     val neuralVoiceName: String = "Aoede",
     val openAiVoiceName: String = "nova",
+    val elevenLabsVoiceId: String = "Xb7hH8MSUJpSbSDYk0k2",
+    val elevenLabsVoiceName: String = "Alice",
+    val elevenLabsModelId: String = "eleven_flash_v2_5",
     val ttsSpeechRate: Float = 1.02f,
     val ttsPitch: Float = 1.0f,
     val ttsVoiceName: String = "",

@@ -67,6 +67,7 @@ fun SettingsDiagnosticsScreen(
     onTestConnection: () -> Unit,
     onTestTwitch: () -> Unit,
     onFetchModels: () -> Unit,
+    onFetchElevenLabsVoices: () -> Unit,
     onTestVoice: () -> Unit,
     onEnrollWakeWord: () -> Unit,
     onClearWakeWord: () -> Unit,
@@ -80,6 +81,7 @@ fun SettingsDiagnosticsScreen(
 ) {
     var geminiKeyDraft by remember { mutableStateOf("") }
     var openAiKeyDraft by remember { mutableStateOf("") }
+    var elevenLabsKeyDraft by remember { mutableStateOf("") }
     var twitchClientDraft by remember { mutableStateOf("") }
     var twitchTokenDraft by remember { mutableStateOf("") }
     var valorantKeyDraft by remember { mutableStateOf("") }
@@ -137,7 +139,7 @@ fun SettingsDiagnosticsScreen(
         item {
             SettingsCard(title = "Voice & Persona", accent = FridayColors.Accent) {
                 Text(
-                    "Neural Voice uses your existing Gemini or OpenAI key for natural, human speech with live orbital audio sync, falling back to device TTS offline.",
+                    "Choose ElevenLabs for cinema-grade human speech (works on Free + Paid tiers), Gemini/OpenAI Neural, or offline HD Device TTS.",
                     style = MaterialTheme.typography.bodySmall,
                     color = FridayColors.TextSecondary,
                 )
@@ -153,6 +155,93 @@ fun SettingsDiagnosticsScreen(
                 }
 
                 when (uiState.settings.voiceEngineMode) {
+                    VoiceEngineMode.ELEVENLABS_NEURAL -> {
+                        Text(
+                            text = if (uiState.hasElevenLabsKey) "Encrypted ElevenLabs key saved" else "Add your ElevenLabs API key (elevenlabs.io)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uiState.hasElevenLabsKey) FridayColors.Emerald else FridayColors.Amber,
+                        )
+                        OutlinedTextField(
+                            value = elevenLabsKeyDraft,
+                            onValueChange = { elevenLabsKeyDraft = it },
+                            label = { Text("ElevenLabs API Key") },
+                            visualTransformation = PasswordVisualTransformation(),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = {
+                                    if (elevenLabsKeyDraft.isNotBlank()) {
+                                        onSaveSecret(SecretKeys.ELEVENLABS_API_KEY, elevenLabsKeyDraft)
+                                        elevenLabsKeyDraft = ""
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
+                                shape = RoundedCornerShape(14.dp),
+                            ) { Text("Save Key") }
+                            if (uiState.hasElevenLabsKey) {
+                                OutlinedButton(onClick = onFetchElevenLabsVoices, shape = RoundedCornerShape(14.dp)) {
+                                    Text("Fetch My Voices", color = FridayColors.TextPrimary)
+                                }
+                                OutlinedButton(onClick = { onClearSecret(SecretKeys.ELEVENLABS_API_KEY) }, shape = RoundedCornerShape(14.dp)) {
+                                    Text("Remove", color = FridayColors.Crimson)
+                                }
+                            }
+                        }
+                        if (uiState.elevenLabsStatus.isNotBlank()) {
+                            Text(uiState.elevenLabsStatus, style = MaterialTheme.typography.labelSmall, color = FridayColors.AccentSoft)
+                        }
+
+                        Text("ElevenLabs Model", style = MaterialTheme.typography.labelMedium, color = FridayColors.TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            NeuralVoiceSynthesizer.ELEVENLABS_MODELS.forEach { m ->
+                                FilterChip(
+                                    selected = uiState.settings.elevenLabsModelId == m.id,
+                                    onClick = { onUpdateSettings { it.copy(elevenLabsModelId = m.id) } },
+                                    label = { Text("${m.label} · ${m.tone}") },
+                                )
+                            }
+                        }
+
+                        val voiceChoices = remember(uiState.elevenLabsVoices) {
+                            (uiState.elevenLabsVoices + NeuralVoiceSynthesizer.ELEVENLABS_VOICES)
+                                .distinctBy { it.id }
+                        }
+                        Text("ElevenLabs Voice Pack", style = MaterialTheme.typography.labelMedium, color = FridayColors.TextSecondary)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                            voiceChoices.forEach { preset ->
+                                FilterChip(
+                                    selected = uiState.settings.elevenLabsVoiceId == preset.id,
+                                    onClick = {
+                                        onUpdateSettings {
+                                            it.copy(
+                                                elevenLabsVoiceId = preset.id,
+                                                elevenLabsVoiceName = preset.label,
+                                            )
+                                        }
+                                    },
+                                    label = { Text("${preset.label} · ${preset.tone}") },
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = uiState.settings.elevenLabsVoiceId,
+                            onValueChange = { vid ->
+                                onUpdateSettings {
+                                    it.copy(
+                                        elevenLabsVoiceId = vid.trim(),
+                                        elevenLabsVoiceName = voiceChoices.firstOrNull { v -> v.id == vid.trim() }?.label ?: "Custom",
+                                    )
+                                }
+                            },
+                            label = { Text("Voice ID (or paste any ElevenLabs Voice ID)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+
                     VoiceEngineMode.GEMINI_NEURAL -> {
                         Text("FRIDAY Neural Voice Pack", style = MaterialTheme.typography.labelMedium, color = FridayColors.TextSecondary)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {

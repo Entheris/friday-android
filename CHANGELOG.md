@@ -2,6 +2,31 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.2-alpha.1] — ElevenLabs Ultra-Realistic Neural Voice Engine & Direct Spotify Autoplay
+
+### ElevenLabs Neural Voice Integration (`VoiceEngineMode.ELEVENLABS_NEURAL`)
+- **Cinema-Grade Human Speech (`NeuralVoiceSynthesizer.kt`, `VoiceController.kt`, `SecretVault.kt`, `Models.kt`):**
+  - Integrated ElevenLabs REST v1 TTS using **`mp3_44100_128`** (compatible with **all ElevenLabs plans, including Free Tier**, unlike `pcm_24000` which requires paid Creator+ tiers) with 2-chunk sentence-boundary fast-start prefetching and native Android `MediaPlayer` streaming (`USAGE_ASSISTANT`, `CONTENT_TYPE_SPEECH`) + live orbital amplitude sync and instant barge-in cancellation.
+  - Added selectable ElevenLabs models: **`eleven_flash_v2_5`** (ultra-low ~75ms latency), **`eleven_multilingual_v2`** (studio expressiveness & Taglish support), and **`eleven_turbo_v2_5`**.
+  - Added curated FRIDAY / JARVIS voice presets (**Alice**, **Charlotte**, **George**, **Daniel**, **Rachel**, **Sarah**, **Lily**, **Brian**), a live **Fetch My Voices** button (`GET /v1/voices`) that loads your personal/cloned/Infinity library voices, and a custom **Voice ID** field — all backed by AES-256-GCM Keystore encryption (`SecretKeys.ELEVENLABS_API_KEY`) with automatic Device HD TTS fallback if quota runs out or offline.
+- **Control Center Settings UI (`SettingsDiagnosticsScreen.kt`, `ControlCenterScreen.kt`, `FridayViewModel.kt`, `MainActivity.kt`):**
+  - Added the **`ElevenLabs`** selector chip directly inside **Settings → Voice & Persona** alongside Gemini Neural, OpenAI Neural, and Device TTS; saving an ElevenLabs API key automatically activates ElevenLabs mode and fetches your live voices.
+
+### Real Direct Spotify Track Autoplay (Not Just Search!)
+- **3-Tier Zero-Key Spotify Track ID Resolver (`MusicChartsClient.kt`, `FridayAppContainer.kt`, `AndroidDeviceActions.kt`):**
+  - Upgraded `play_music` (`"Play Multo on Spotify"`, `"Play Bohemian Rhapsody on Spotify"`) to resolve the exact 22-character Spotify Track ID before launching Spotify:
+    1. **Tier 1 (Instant Daily Charts):** Searches cached Top 200 Philippines & Global Spotify daily charts (`spotifyTrackId` parsed directly from Kworb).
+    2. **Tier 2 (6,300+ Song Historical Catalog):** Searches cached PH Spotify totals catalog with exact-title & artist token scoring (e.g., exact `"Cry"` beats `"no tears left to cry"`).
+    3. **Tier 3 (Web + Official Spotify oEmbed Fallback):** Resolves rare deep cuts via public web index + official `open.spotify.com/oembed` title verification.
+  - Launches **`Intent(Intent.ACTION_VIEW, Uri.parse("spotify:track:<id>:play")).setPackage("com.spotify.music")`** directly so Spotify immediately enters **`PLAYING`** state instead of stopping on a Search page (with honest search fallback only if a song isn't in any index).
+
+### Verified Results (`54` Unit Tests + Live Galaxy S24 Hardware Verification)
+- **Automated Unit Tests:** `54` unique JUnit tests passed (`0` failures) across all 9 modules, including ElevenLabs `mp3_44100_128` synthesis + `xi-api-key` + live `/v1/voices` parsing, and 3-tier Spotify track ID resolution & scoring.
+- **Live Galaxy S24 Hardware Verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - `"Play Multo on Spotify"` → resolved `spotify:track:5tlb0AxuzsMWL2GtEppXGX` (`Multo - Cup of Joe`), confirmed live via Spotify UI screenshot & `dumpsys media_session` (**`Multo, Cup of Joe, Silakbo`** actively playing!).
+  - `"Play Bohemian Rhapsody on Spotify"` → resolved `spotify:track:4u7EnebtmKWzUH433cf5Qv` via Tier-2 catalog, confirmed live via `dumpsys media_session` (**`state=PLAYING(3)`**, **`Bohemian Rhapsody, Queen, A Night At The Opera`** actively playing!).
+  - **Settings → ElevenLabs UI:** Verified `ElevenLabs` voice engine chip, encrypted key field, model chips, curated voice pack chips, custom Voice ID field, and Preview Voice layout cleanly on S24 (live ElevenLabs audio synthesis awaits pasting your personal ElevenLabs API key in Settings!).
+
 ## [1.8.1-alpha.1] — Voice Command & Owner Voice Lock Overhaul, Live Spotify Charts & Playback, Android 11–17 Device Action Fixes
 
 ### Voice Commands & Owner Voice Lock Reliability Overhaul

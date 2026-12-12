@@ -18,6 +18,7 @@ interface SecretVault {
 object SecretKeys {
     const val GEMINI_API_KEY = "gemini_api_key"
     const val OPENAI_API_KEY = "openai_api_key"
+    const val ELEVENLABS_API_KEY = "elevenlabs_api_key"
     const val TWITCH_CLIENT_ID = "twitch_client_id"
     const val TWITCH_ACCESS_TOKEN = "twitch_access_token"
     const val VALORANT_API_KEY = "valorant_api_key"

@@ -121,6 +121,7 @@ class FridayAppContainer(context: Context) {
     val neuralVoiceSynthesizer = NeuralVoiceSynthesizer(
         geminiApiKeyProvider = { secretVault.getSecret(SecretKeys.GEMINI_API_KEY) },
         openAiApiKeyProvider = { secretVault.getSecret(SecretKeys.OPENAI_API_KEY) },
+        elevenLabsApiKeyProvider = { secretVault.getSecret(SecretKeys.ELEVENLABS_API_KEY) },
         openAiBaseUrlProvider = { _settings.value.openAiBaseUrl },
         httpClient = ttsHttpClient,
         diagnostics = diagnostics,
@@ -300,18 +301,32 @@ class FridayAppContainer(context: Context) {
             ToolSpec(
                 name = ToolNames.PLAY_MUSIC,
                 displayName = "Play Music (Spotify / Player)",
-                description = "Start playing or searching a song, artist, album, or playlist on Spotify, YouTube Music, or the phone's music player.",
+                description = "Directly start playing a song or artist on Spotify (resolves exact Spotify Track ID for instant playback) or YouTube Music.",
                 category = "Device",
                 riskLevel = ToolRiskLevel.LOCAL_ACTION,
                 parameters = listOf(
-                    ToolParameter("query", "string", "Song title, artist, or playlist to play", required = true),
+                    ToolParameter("query", "string", "Song title and optional artist, e.g. 'Multo' or 'Alice by GDEE'", required = true),
                     ToolParameter("app", "string", "Optional music app name: spotify or youtube music"),
                 ),
             ),
         ) { args ->
+            val query = args["query"].orEmpty().trim()
+            val appHint = args["app"].orEmpty().trim()
+            val wantYouTubeMusic = appHint.contains("youtube", ignoreCase = true) || appHint.equals("yt music", ignoreCase = true)
+            val resolved = if (!wantYouTubeMusic && query.isNotBlank()) {
+                runCatching { musicChartsClient.resolveSpotifyTrack(query) }.getOrNull()
+            } else {
+                null
+            }
+            if (resolved != null) {
+                diagnostics.info("PlayMusic", "Resolved '$query' -> spotify:track:${resolved.trackId} (${resolved.title} - ${resolved.artist} via ${resolved.source})")
+            }
             deviceActions.playMusic(
-                query = args["query"].orEmpty(),
-                appHint = args["app"].orEmpty(),
+                query = query,
+                appHint = appHint,
+                spotifyTrackId = resolved?.trackId,
+                resolvedTitle = resolved?.title,
+                resolvedArtist = resolved?.artist,
             ).fold(
                 onSuccess = { ToolExecutionResult.Success(it) },
                 onFailure = { ToolExecutionResult.Failure(it.message ?: "Could not play music") },

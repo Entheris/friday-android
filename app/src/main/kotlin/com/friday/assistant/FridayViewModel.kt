@@ -28,6 +28,7 @@ import com.friday.assistant.core.common.VisualSource
 import com.friday.assistant.core.memory.SecretKeys
 import com.friday.assistant.core.tools.ConfirmationRequest
 import com.friday.assistant.core.tools.ToolSpec
+import com.friday.assistant.core.voice.NeuralVoicePreset
 import com.friday.assistant.core.voice.OwnerVoiceprintSample
 import com.friday.assistant.core.voice.OwnerVoiceprintStore
 import com.friday.assistant.core.voice.SpeakerVerificationResult
@@ -102,8 +103,11 @@ data class FridayUiState(
     val isRefreshingMonitor: Boolean = false,
     val hasGeminiKey: Boolean = false,
     val hasOpenAiKey: Boolean = false,
+    val hasElevenLabsKey: Boolean = false,
     val hasTwitchCreds: Boolean = false,
     val hasValorantKey: Boolean = false,
+    val elevenLabsVoices: List<NeuralVoicePreset> = emptyList(),
+    val elevenLabsStatus: String = "",
     val bannerMessage: String? = null,
     val activeVoiceStatus: String = "",
 )
@@ -355,6 +359,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             it.copy(
                 hasGeminiKey = container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY),
                 hasOpenAiKey = container.secretVault.hasSecret(SecretKeys.OPENAI_API_KEY),
+                hasElevenLabsKey = container.secretVault.hasSecret(SecretKeys.ELEVENLABS_API_KEY),
                 hasTwitchCreds = container.secretVault.hasSecret(SecretKeys.TWITCH_CLIENT_ID) &&
                     container.secretVault.hasSecret(SecretKeys.TWITCH_ACCESS_TOKEN),
                 hasValorantKey = container.secretVault.hasSecret(SecretKeys.VALORANT_API_KEY),
@@ -555,6 +560,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 mode = s.voiceEngineMode,
                 geminiVoice = s.neuralVoiceName,
                 openAiVoice = s.openAiVoiceName,
+                elevenLabsVoiceId = s.elevenLabsVoiceId,
+                elevenLabsVoiceName = s.elevenLabsVoiceName,
+                elevenLabsModelId = s.elevenLabsModelId,
             )
         }
     }
@@ -1195,6 +1203,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         if (secretKey == SecretKeys.GEMINI_API_KEY || secretKey == SecretKeys.OPENAI_API_KEY) {
             fetchAvailableModels()
         }
+        if (secretKey == SecretKeys.ELEVENLABS_API_KEY) {
+            updateSettings { it.copy(voiceEngineMode = com.friday.assistant.core.common.VoiceEngineMode.ELEVENLABS_NEURAL) }
+            fetchElevenLabsVoices()
+        }
         if (secretKey == SecretKeys.TWITCH_CLIENT_ID || secretKey == SecretKeys.TWITCH_ACCESS_TOKEN) {
             val hasBoth = container.secretVault.hasSecret(SecretKeys.TWITCH_CLIENT_ID) &&
                 container.secretVault.hasSecret(SecretKeys.TWITCH_ACCESS_TOKEN)
@@ -1262,6 +1274,32 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun fetchElevenLabsVoices() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(elevenLabsStatus = "Fetching ElevenLabs voices…") }
+            val result = container.neuralVoiceSynthesizer.fetchElevenLabsVoices()
+            _uiState.update { state ->
+                result.fold(
+                    onSuccess = { voices ->
+                        // If user's account doesn't have the default voice ID, auto-select their first available voice cleanly
+                        val currentId = container.settingsFlow.value.elevenLabsVoiceId
+                        if (voices.isNotEmpty() && voices.none { it.id == currentId }) {
+                            val first = voices.first()
+                            updateSettings { it.copy(elevenLabsVoiceId = first.id, elevenLabsVoiceName = first.label) }
+                        }
+                        state.copy(
+                            elevenLabsVoices = voices.take(30),
+                            elevenLabsStatus = "Loaded ${voices.size} ElevenLabs voices.",
+                        )
+                    },
+                    onFailure = { err ->
+                        state.copy(elevenLabsStatus = "Voice fetch failed: ${err.message}")
+                    },
+                )
+            }
+        }
+    }
+
     fun testVoiceSample() {
         val s = container.settingsFlow.value
         val nick = s.userNickname.ifBlank { "boss" }
@@ -1270,6 +1308,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             mode = s.voiceEngineMode,
             geminiVoice = s.neuralVoiceName,
             openAiVoice = s.openAiVoiceName,
+            elevenLabsVoiceId = s.elevenLabsVoiceId,
+            elevenLabsVoiceName = s.elevenLabsVoiceName,
+            elevenLabsModelId = s.elevenLabsModelId,
         )
     }
 

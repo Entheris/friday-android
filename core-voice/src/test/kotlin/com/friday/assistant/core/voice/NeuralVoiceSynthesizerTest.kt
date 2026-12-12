@@ -139,4 +139,80 @@ class NeuralVoiceSynthesizerTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `elevenlabs neural tts uses universal mp3_44100_128 format, xi-api-key, and fetches live voices`() = runTest {
+        val unconfigured = NeuralVoiceSynthesizer(
+            geminiApiKeyProvider = { null },
+            openAiApiKeyProvider = { null },
+            elevenLabsApiKeyProvider = { null },
+        )
+        assertTrue(unconfigured.synthesizeWithElevenLabs("Hello").isFailure)
+
+        val server = MockWebServer()
+        val fakeMp3 = ByteArray(512) { (it % 111).toByte() }
+        // 1) Synthesize speech returns MP3
+        server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(fakeMp3)))
+        // 2) Fetch voices returns live voice library JSON
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "voices": [
+                    {
+                      "voice_id": "Xb7hH8MSUJpSbSDYk0k2",
+                      "name": "Alice",
+                      "category": "premade",
+                      "labels": { "accent": "British", "description": "confident" }
+                    },
+                    {
+                      "voice_id": "custom_friday_01",
+                      "name": "My Custom FRIDAY",
+                      "category": "cloned",
+                      "labels": { "accent": "Irish" }
+                    }
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        server.start()
+        try {
+            val synth = NeuralVoiceSynthesizer(
+                geminiApiKeyProvider = { null },
+                openAiApiKeyProvider = { null },
+                elevenLabsApiKeyProvider = { "xi-test-secret" },
+                elevenLabsBaseUrl = server.url("/").toString(),
+            )
+            val res = synth.synthesizeWithElevenLabs(
+                text = "Systems online, boss.",
+                voiceId = "Xb7hH8MSUJpSbSDYk0k2",
+                modelId = "eleven_flash_v2_5",
+                voiceLabel = "Alice",
+            )
+            assertTrue("Expected ElevenLabs TTS success: ${res.exceptionOrNull()}", res.isSuccess)
+            val audio = res.getOrThrow()
+            assertEquals(SynthesizedAudioFormat.MP3, audio.format)
+            assertEquals(44_100, audio.sampleRateHz)
+            assertEquals(512, audio.pcm16Bytes.size)
+            assertEquals("ElevenLabs · Alice", audio.engineLabel)
+
+            val ttsReq = server.takeRequest()
+            assertEquals("xi-test-secret", ttsReq.getHeader("xi-api-key"))
+            assertTrue(
+                "Must request free-tier compatible mp3_44100_128: ${ttsReq.path}",
+                ttsReq.path.orEmpty().contains("/v1/text-to-speech/Xb7hH8MSUJpSbSDYk0k2?output_format=mp3_44100_128"),
+            )
+            assertTrue(ttsReq.body.readUtf8().contains("\"model_id\":\"eleven_flash_v2_5\""))
+
+            val voicesRes = synth.fetchElevenLabsVoices()
+            assertTrue(voicesRes.isSuccess)
+            val voices = voicesRes.getOrThrow()
+            assertEquals(2, voices.size)
+            assertEquals("My Custom FRIDAY", voices[1].label)
+            assertEquals("Irish", voices[1].tone)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

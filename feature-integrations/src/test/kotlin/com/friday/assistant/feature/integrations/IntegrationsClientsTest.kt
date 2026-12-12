@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -532,6 +533,58 @@ class IntegrationsClientsTest {
             val fbSnap = fallbackRes.getOrThrow()
             assertEquals("Apple Music Top Songs", fbSnap.platformLabel)
             assertEquals("Multo", fbSnap.entries.first().title)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `music charts client resolves exact 22-char spotify track id across daily charts and totals catalog`() = runTest {
+        val dailyPhHtml = """
+            <html><body>
+            <span class="pagetitle">Spotify Daily Chart - Philippines - 2026/12/10</span>
+            <table class="sortable" id="spotifydaily"><tbody>
+            <tr><td>1</td><td>+1</td><td><div><a href="../artist/2VHxdmlEtPaC9BIWOSTeon.html">GDEE</a> - <a href="../track/4VnWT9DFcirLS1w90neMmM.html">Alice</a></div></td><td>22</td><td>1</td><td>(x1)</td><td>1,424,366</td></tr>
+            <tr><td>10</td><td>=</td><td><div><a href="../artist/61nn6nOoLWjVC1ER2qFAvN.html">Cup of Joe</a> - <a href="../track/5tlb0AxuzsMWL2GtEppXGX.html">Multo</a></div></td><td>499</td><td>1</td><td>(x228)</td><td>500,000</td></tr>
+            </tbody></table></body></html>
+        """.trimIndent()
+        val totalsHtml = """
+            <html><body><table><tbody>
+            <tr><td class="text mp"><div><a href="../artist/1dfeR4HaWDbWqFHLkxsg1d.html">Queen</a> - <a href="../track/4u7EnebtmKWzUH433cf5Qv.html">Bohemian Rhapsody - Remastered 2011</a></div></td><td>100</td></tr>
+            <tr><td class="text mp"><div><a href="../artist/66CXWjxzNUsdJxJ2JdwvnR.html">Ariana Grande</a> - <a href="../track/5SxkdsY1ufZzoq9iXceLw9.html">no tears left to cry</a></div></td><td>100</td></tr>
+            <tr><td class="text mp"><div><a href="../artist/22wbnEMDvgVIAGdFeek6ET.html">Benson Boone</a> - <a href="../track/1ABcDeFgHiJkLmNoPqRsTu.html">Cry</a></div></td><td>100</td></tr>
+            </tbody></table></body></html>
+        """.trimIndent()
+
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("ph_daily.html") -> MockResponse().setResponseCode(200).setBody(dailyPhHtml)
+                request.path.orEmpty().contains("global_daily.html") -> MockResponse().setResponseCode(200).setBody(dailyPhHtml)
+                request.path.orEmpty().contains("ph_daily_totals.html") -> MockResponse().setResponseCode(200).setBody(totalsHtml)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        server.start()
+        try {
+            val client = MusicChartsClient(
+                kworbBaseUrl = server.url("/").toString(),
+                ddgLiteBaseUrl = "",
+            )
+            val multo = client.resolveSpotifyTrack("Multo")
+            assertNotNull("Expected Multo track ID resolved", multo)
+            assertEquals("5tlb0AxuzsMWL2GtEppXGX", multo!!.trackId)
+            assertEquals("Cup of Joe", multo.artist)
+
+            val bohemian = client.resolveSpotifyTrack("Bohemian Rhapsody")
+            assertNotNull("Expected Bohemian Rhapsody resolved from totals catalog", bohemian)
+            assertEquals("4u7EnebtmKWzUH433cf5Qv", bohemian!!.trackId)
+
+            // Exact title "Cry" must beat longer partial substring "no tears left to cry"
+            val cry = client.resolveSpotifyTrack("Cry")
+            assertNotNull(cry)
+            assertEquals("1ABcDeFgHiJkLmNoPqRsTu", cry!!.trackId)
+            assertEquals("Benson Boone", cry.artist)
         } finally {
             server.shutdown()
         }

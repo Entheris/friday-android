@@ -115,7 +115,13 @@ class AndroidDeviceActions(private val context: Context) {
         "Launching ${match.loadLabel(pm)}."
     }
 
-    fun playMusic(query: String, appHint: String = ""): Result<String> = runCatching {
+    fun playMusic(
+        query: String,
+        appHint: String = "",
+        spotifyTrackId: String? = null,
+        resolvedTitle: String? = null,
+        resolvedArtist: String? = null,
+    ): Result<String> = runCatching {
         val cleanQuery = query.trim().trimEnd('.', '!', '?')
         require(cleanQuery.isNotEmpty()) { "Tell me what song, artist, or playlist you'd like to play." }
         val pm = context.packageManager
@@ -134,18 +140,47 @@ class AndroidDeviceActions(private val context: Context) {
             else -> "your music player"
         }
 
+        // Direct Spotify track autoplay via `spotify:track:<id>:play` (verified live on Android Spotify!)
+        if (targetPackage == "com.spotify.music" && !spotifyTrackId.isNullOrBlank()) {
+            val directPlayIntent = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("spotify:track:${spotifyTrackId.trim()}:play"),
+            ).apply {
+                setPackage("com.spotify.music")
+                putExtra(Intent.EXTRA_REFERRER, Uri.parse("android-app://${context.packageName}"))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            try {
+                context.startActivity(directPlayIntent)
+                val titleLabel = resolvedTitle?.takeIf { it.isNotBlank() } ?: cleanQuery
+                val artistSuffix = resolvedArtist?.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
+                return@runCatching "Now playing \"$titleLabel\"$artistSuffix on Spotify."
+            } catch (_: ActivityNotFoundException) {
+                // Fall through to search intent
+            }
+        }
+
+        val bySplit = cleanQuery.split(Regex("(?i)\\s+by\\s+"), limit = 2)
+        val songTitle = bySplit[0].trim()
+        val songArtist = bySplit.getOrNull(1)?.trim().orEmpty()
+
         val mediaIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
             putExtra(SearchManager.QUERY, cleanQuery)
-            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
+            putExtra(MediaStore.EXTRA_MEDIA_TITLE, songTitle)
+            if (songArtist.isNotEmpty()) putExtra(MediaStore.EXTRA_MEDIA_ARTIST, songArtist)
             if (targetPackage != null) setPackage(targetPackage)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
         try {
             context.startActivity(mediaIntent)
-            return@runCatching "Playing \"$cleanQuery\" on $appLabel."
+            return@runCatching if (targetPackage == "com.spotify.music") {
+                "Opened Spotify for \"$cleanQuery\" (exact track wasn't in the instant-play index — tap play if it didn't auto-start)."
+            } else {
+                "Playing \"$cleanQuery\" on $appLabel."
+            }
         } catch (_: ActivityNotFoundException) {
-            // Try direct Spotify URI deep-link if Spotify is installed
             if (targetPackage == "com.spotify.music") {
                 val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(cleanQuery)}")).apply {
                     setPackage("com.spotify.music")
@@ -159,10 +194,9 @@ class AndroidDeviceActions(private val context: Context) {
                 }
             }
 
-            // Generic music app fallback (works with any installed player on any Android phone)
             val genericIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
                 putExtra(SearchManager.QUERY, cleanQuery)
-                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, MediaStore.Audio.Media.ENTRY_CONTENT_TYPE)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             launchIntentSafely(

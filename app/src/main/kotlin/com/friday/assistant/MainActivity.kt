@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
                             onTestConnection = viewModel::testActiveAiProvider,
                             onTestTwitch = viewModel::testTwitchConnection,
                             onFetchModels = viewModel::fetchAvailableModels,
+                            onFetchElevenLabsVoices = viewModel::fetchElevenLabsVoices,
                             onTestVoice = viewModel::testVoiceSample,
                             onEnrollWakeWord = {
                                 ensureAudioPermissionThen { viewModel.enrollWakeWordSample() }

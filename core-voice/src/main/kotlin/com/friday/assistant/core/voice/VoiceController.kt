@@ -5,7 +5,11 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.os.Bundle
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import android.os.Handler
 import android.os.Looper
 import android.speech.RecognitionListener
@@ -63,6 +67,9 @@ class VoiceController(
 
     @Volatile
     private var activeAudioTrack: AudioTrack? = null
+
+    @Volatile
+    private var activeMediaPlayer: MediaPlayer? = null
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening.asStateFlow()
@@ -188,13 +195,16 @@ class VoiceController(
     }
 
     /**
-     * Speaks using the preferred engine (Gemini Neural -> OpenAI Neural -> System TTS fallback).
+     * Speaks using the preferred engine (ElevenLabs Neural -> Gemini Neural -> OpenAI Neural -> System TTS fallback).
      */
     fun speak(
         rawText: String,
         mode: VoiceEngineMode = VoiceEngineMode.GEMINI_NEURAL,
         geminiVoice: String = "Aoede",
         openAiVoice: String = "nova",
+        elevenLabsVoiceId: String = NeuralVoiceSynthesizer.DEFAULT_ELEVENLABS_VOICE_ID,
+        elevenLabsVoiceName: String = "Alice",
+        elevenLabsModelId: String = NeuralVoiceSynthesizer.DEFAULT_ELEVENLABS_MODEL_ID,
     ) {
         val clean = sanitizeForSpeech(rawText)
         if (clean.isBlank()) return
@@ -207,14 +217,20 @@ class VoiceController(
         }
 
         neuralPlaybackJob = scope.launch {
-            // Conserve Gemini free-tier daily TTS requests (1 request per reply); use 2-chunk streaming for OpenAI TTS
-            val (firstChunk, remainingChunk) = if (mode == VoiceEngineMode.OPENAI_NEURAL) {
+            // Use 2-chunk fast-start prefetch for ElevenLabs & OpenAI; keep 1 request per reply on Gemini free-tier TTS
+            val (firstChunk, remainingChunk) = if (mode == VoiceEngineMode.OPENAI_NEURAL || mode == VoiceEngineMode.ELEVENLABS_NEURAL) {
                 splitForFastStart(clean)
             } else {
                 clean to ""
             }
 
             suspend fun synth(segment: String): Result<SynthesizedAudio> = when (mode) {
+                VoiceEngineMode.ELEVENLABS_NEURAL -> neuralSynthesizer.synthesizeWithElevenLabs(
+                    text = segment,
+                    voiceId = elevenLabsVoiceId,
+                    modelId = elevenLabsModelId,
+                    voiceLabel = elevenLabsVoiceName,
+                )
                 VoiceEngineMode.GEMINI_NEURAL -> neuralSynthesizer.synthesizeWithGemini(segment, geminiVoice)
                 VoiceEngineMode.OPENAI_NEURAL -> neuralSynthesizer.synthesizeWithOpenAi(segment, openAiVoice)
                 VoiceEngineMode.SYSTEM_OFFLINE -> Result.failure(IllegalStateException("Offline mode"))
@@ -223,11 +239,11 @@ class VoiceController(
             val firstResult = synth(firstChunk)
             if (firstResult.isFailure) {
                 val msg = firstResult.exceptionOrNull()?.message.orEmpty()
-                diagnostics.warn("VoiceController", "Neural TTS fallback to device TTS: $msg")
+                diagnostics.warn("VoiceController", "Neural TTS ($mode) fallback to device TTS: $msg")
                 _activeVoiceStatus.value = if (msg.contains("429") || msg.contains("quota", ignoreCase = true)) {
-                    "Gemini TTS daily free quota reached · using HD Device TTS"
+                    "${mode.label} quota reached · using HD Device TTS"
                 } else {
-                    "Device HD TTS fallback (${msg.take(54)})"
+                    "Device HD TTS fallback (${msg.take(58)})"
                 }
                 if (isActive) {
                     speakWithSystemTts(clean)
@@ -245,14 +261,14 @@ class VoiceController(
                 null
             }
 
-            playPcmWithLiveAmplitude(firstAudio, keepSpeakingState = nextDeferred != null)
+            playSynthesizedAudio(firstAudio, keepSpeakingState = nextDeferred != null)
 
             if (nextDeferred != null && isActive) {
                 val secondResult = nextDeferred.await()
                 secondResult.fold(
                     onSuccess = { nextAudio ->
                         if (isActive) {
-                            playPcmWithLiveAmplitude(nextAudio, keepSpeakingState = false)
+                            playSynthesizedAudio(nextAudio, keepSpeakingState = false)
                         }
                     },
                     onFailure = { err ->
@@ -264,6 +280,61 @@ class VoiceController(
                         }
                     },
                 )
+            }
+        }
+    }
+
+    private fun playSynthesizedAudio(audio: SynthesizedAudio, keepSpeakingState: Boolean = false) {
+        when (audio.format) {
+            SynthesizedAudioFormat.PCM_16BIT -> playPcmWithLiveAmplitude(audio, keepSpeakingState)
+            SynthesizedAudioFormat.MP3 -> playMp3WithLiveAmplitude(audio, keepSpeakingState)
+        }
+    }
+
+    private fun playMp3WithLiveAmplitude(audio: SynthesizedAudio, keepSpeakingState: Boolean = false) {
+        val bytes = audio.pcm16Bytes
+        if (bytes.size < 64) return
+        val tempFile = File(context.cacheDir, "friday_el_${UUID.randomUUID()}.mp3")
+        val doneLatch = CountDownLatch(1)
+        var player: MediaPlayer? = null
+        try {
+            tempFile.writeBytes(bytes)
+            player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+                setDataSource(tempFile.absolutePath)
+                setOnCompletionListener { doneLatch.countDown() }
+                setOnErrorListener { _, _, _ ->
+                    doneLatch.countDown()
+                    true
+                }
+                prepare()
+            }
+            activeMediaPlayer = player
+            _isSpeaking.value = true
+            startSpeakingAmplitudePulse()
+            player.start()
+            // Wait up to 90s or until barge-in stopSpeaking() cancels activeMediaPlayer
+            while (activeMediaPlayer === player && !doneLatch.await(60, TimeUnit.MILLISECONDS)) {
+                if (!runCatching { player.isPlaying }.getOrDefault(false)) break
+            }
+        } catch (t: Throwable) {
+            diagnostics.warn("VoiceController", "MP3 neural playback interrupted: ${t.message}")
+        } finally {
+            runCatching {
+                player?.stop()
+                player?.release()
+            }
+            if (activeMediaPlayer === player) {
+                activeMediaPlayer = null
+            }
+            runCatching { tempFile.delete() }
+            if (!keepSpeakingState) {
+                stopSpeakingPulse()
             }
         }
     }
@@ -374,6 +445,13 @@ class VoiceController(
                 track.flush()
                 track.stop()
                 track.release()
+            }
+        }
+        activeMediaPlayer?.let { mp ->
+            activeMediaPlayer = null
+            runCatching {
+                mp.stop()
+                mp.release()
             }
         }
         tts?.stop()
