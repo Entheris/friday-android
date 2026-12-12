@@ -70,13 +70,13 @@ class VoiceUtteranceRecorder {
 
     /**
      * Records a full spoken command with adaptive ambient noise-floor VAD:
-     * stops cleanly ~0.9s after the user finishes speaking (even with room fan/AC hum),
-     * or immediately when user calls [stopEarly], or at [maxDurationMs].
+     * stops cleanly ~1.45s after the user finishes speaking (giving comfortable mid-sentence breathing room
+     * while resisting room fan/AC hum), or immediately when user taps Stop [stopEarly].
      */
     @SuppressLint("MissingPermission")
     fun recordSpokenCommand(
-        maxDurationMs: Long = 8_000L,
-        silenceHoldMs: Long = 900L,
+        maxDurationMs: Long = 12_000L,
+        silenceHoldMs: Long = 1450L,
         onComplete: (Result<ShortArray>) -> Unit,
     ) {
         cancel()

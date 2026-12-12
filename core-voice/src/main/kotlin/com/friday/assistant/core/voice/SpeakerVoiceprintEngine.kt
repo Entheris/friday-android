@@ -347,7 +347,7 @@ object SpeakerVoiceprintExtractor {
         } else {
             0
         }
-        val maxSamples = SAMPLE_RATE_HZ * maxSeconds.coerceIn(2, 10)
+        val maxSamples = SAMPLE_RATE_HZ * maxSeconds.coerceIn(2, 12)
         val rawEnd = if (lastVoiced >= 0) {
             (lastVoiced * FRAME_HOP + FRAME_SIZE + padSamples).coerceAtMost(pcm16k.size)
         } else {

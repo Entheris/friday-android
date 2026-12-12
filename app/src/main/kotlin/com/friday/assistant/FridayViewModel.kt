@@ -747,7 +747,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                 )
                             }
                             viewModelScope.launch {
-                                val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 6)
+                                val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 11)
 
                                 // FAST PATH (Android 13+ / API 33+): Transcribe the exact owner-verified PCM locally
                                 // via Android SpeechRecognizer EXTRA_AUDIO_SOURCE (~300-600ms, ZERO cloud audio timeout!)
