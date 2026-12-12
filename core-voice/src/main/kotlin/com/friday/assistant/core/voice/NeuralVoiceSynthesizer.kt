@@ -332,15 +332,18 @@ class NeuralVoiceSynthesizer(
                 val voices = root["voices"]?.jsonArray.orEmpty().mapNotNull { el ->
                     val obj = el.jsonObject
                     val id = obj["voice_id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    if (id.isEmpty() || name.isEmpty()) return@mapNotNull null
+                    val rawName = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (id.isEmpty() || rawName.isEmpty()) return@mapNotNull null
+                    val shortName = rawName.substringBefore(" - ").trim().ifBlank { rawName }
                     val labels = obj["labels"]?.jsonObject
-                    val accent = labels?.get("accent")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val desc = labels?.get("description")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    val accent = labels?.get("accent")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.replaceFirstChar { it.uppercase() }.orEmpty()
+                    val desc = labels?.get("description")?.jsonPrimitive?.contentOrNull?.trim()
+                        ?.replaceFirstChar { it.uppercase() }.orEmpty()
                     val category = obj["category"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                    val tone = listOf(accent, desc).filter { it.isNotBlank() }.joinToString(" · ")
+                    val tone = listOf(accent, desc).filter { it.isNotBlank() }.take(2).joinToString(" · ")
                         .ifBlank { category.replaceFirstChar { it.uppercase() }.ifBlank { "Neural" } }
-                    NeuralVoicePreset(id = id, label = name, tone = tone)
+                    NeuralVoicePreset(id = id, label = shortName, tone = tone)
                 }
                 diagnostics?.info("NeuralVoice", "Fetched ${voices.size} live ElevenLabs voices")
                 voices

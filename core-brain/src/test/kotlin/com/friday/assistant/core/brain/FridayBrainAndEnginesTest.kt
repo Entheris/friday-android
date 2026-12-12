@@ -567,4 +567,56 @@ class FridayBrainAndEnginesTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `friday brain runs guaranteed tool-free synthesis pass instead of failing when max tool rounds are reached`() = runTest {
+        val registry = ToolRegistry()
+        registry.register(
+            ToolSpec(
+                name = ToolNames.WEB_RESEARCH,
+                displayName = "Web",
+                description = "Search web",
+                category = "Integrations",
+                riskLevel = ToolRiskLevel.READ_ONLY,
+                parameters = listOf(ToolParameter("query_or_url", "string", "query", required = true)),
+            ),
+        ) { args ->
+            ToolExecutionResult.Success("Geminids peak on Monday night Dec 14, 2026 around 10 PM – 4 AM PHT.")
+        }
+
+        val loopingEngine = object : ReasoningEngine {
+            override val providerName = "LoopingLLM"
+            override suspend fun generate(request: ReasoningRequest): EngineResponse {
+                // Keep requesting web_research as long as tools are offered; once tool-free synthesis runs, answer cleanly!
+                val hasTools = request.toolRegistry.listEnabledSpecs(request.policyContext).isNotEmpty()
+                return if (hasTools) {
+                    EngineResponse.ToolCalls(
+                        calls = listOf(ToolCallRequest("id", ToolNames.WEB_RESEARCH, mapOf("query_or_url" to "geminids peak time"))),
+                        modelUsed = "loop-test",
+                    )
+                } else {
+                    EngineResponse.FinalText(
+                        text = "The Geminids peak between 10:00 PM Monday and 4:00 AM Tuesday PHT, sir.",
+                        modelUsed = "loop-test-synthesis",
+                    )
+                }
+            }
+            override suspend fun testConnection() = Result.success("ok")
+            override suspend fun listAvailableModels() = Result.success(emptyList<String>())
+        }
+
+        val brain = FridayBrain(registry, geminiEngine = loopingEngine, openAiEngine = loopingEngine)
+        val result = brain.handleUserTurn(
+            userPrompt = "I need a specific time",
+            history = emptyList(),
+            memoryFacts = emptyList(),
+            settings = AssistantSettings(providerType = AiProviderType.GEMINI),
+            capabilities = DeviceCapabilities.genericFallback(),
+        )
+        assertTrue(result is BrainTurnResult.Completed)
+        val msg = (result as BrainTurnResult.Completed).assistantMessage
+        assertFalse("Must NOT return an error card after synthesis pass", msg.isError)
+        assertTrue("Expected synthesized peak time answer: ${msg.content}", msg.content.contains("10:00 PM"))
+        assertEquals(5, msg.toolTrace.size)
+    }
 }

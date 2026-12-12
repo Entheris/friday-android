@@ -541,10 +541,39 @@ class FridayBrain(
             }
         }
 
+        // Final guaranteed synthesis pass: if the model spent all tool rounds gathering evidence,
+        // run ONE tool-free turn so FRIDAY ALWAYS delivers a grounded answer instead of an error card.
+        onStatusUpdate("Synthesizing verified answer, $nickname…")
+        val finalSynthesis = engine.generate(
+            ReasoningRequest(
+                systemPrompt = systemPrompt +
+                    "\nAll tool calls for this turn are now complete. Synthesize the clearest, most specific answer directly from the retrieved tool results above. If a specific clock hour or detail wasn't explicitly reported in the sources, state the exact range/window that WAS reported and note plainly that no narrower minute-level time was published.",
+                history = history,
+                userPrompt = userPrompt,
+                visualFrame = visualFrame,
+                audioClip = audioClip,
+                priorToolRounds = rounds,
+                toolRegistry = ToolRegistry(),
+                policyContext = policyContext,
+            ),
+        )
+        if (finalSynthesis is EngineResponse.FinalText) {
+            return BrainTurnResult.Completed(
+                assistantMessage = ChatMessage(
+                    role = MessageRole.ASSISTANT,
+                    content = finalSynthesis.text,
+                    toolTrace = traces,
+                    attachmentSummary = visualFrame?.let { "${it.label} (${it.width}x${it.height})" },
+                    modelUsed = finalSynthesis.modelUsed,
+                ),
+                uiAction = pendingUiAction,
+            )
+        }
+
         return BrainTurnResult.Completed(
             assistantMessage = ChatMessage(
                 role = MessageRole.ASSISTANT,
-                content = "I ran out of tool steps before finishing, $nickname. Check the tool trace drawer for what already executed.",
+                content = "I gathered ${traces.size} live checks but couldn't synthesize a final summary, $nickname. Tap the trace below to see what came back.",
                 toolTrace = traces,
                 modelUsed = engine.providerName,
                 isError = true,
@@ -618,7 +647,7 @@ class FridayBrain(
         appendLine("- MANDATORY LIVE FACT CROSS-CHECK: Whenever the user asks to verify a person's current team, roster move, role, or breaking claim — OR whenever a headline looks surprising, ambiguous, or conflicts with prior knowledge — IMMEDIATELY call `web_research` with a targeted verification query (e.g., '<person> <team1> <team2>') BEFORE answering. Cite the source or exact calendar date/recency cleanly when confirming (e.g. 'posted 3 hours ago on Dec 12', 'Patch v13.11 released Nov 24, 2026'), and plainly flag anything unconfirmed or rumored rather than guessing.")
         appendLine("- EXACT DATES & LATEST UPDATES FIRST: Always prioritize the latest retrieved items first. Whenever dates, relative days ('Monday', 'tomorrow', 'next Friday'), patch release dates, or breaking updates come up, include exact resolved calendar dates (e.g. 'Monday, Dec 14, 2026') and how recently the post/patch dropped when available.")
         appendLine("- FLUID JARVIS/FRIDAY PACE, ZERO GENERIC FILLER: Never open with 'Here is a summary:' or 'As an AI' and never end with generic boilerplate like 'Let me know if you need anything else!'. Lead directly with the verified answer in crisp, effortless language (2-3 punchy sentences per card), adapt tone naturally (sharp tactical analyst for Valorant/gaming with exact matchups and PHP ₱ prices; crisp local briefer for $homeCity/PH news & weather), and offer at most ONE concrete, tailored next step.")
-        appendLine("- PROACTIVE PARALLEL SYNTHESIS: For 'catch me up' or multi-part requests, call all relevant tools in parallel in the same round and weave them into a seamless personal briefing.")
+        appendLine("- PROACTIVE PARALLEL SYNTHESIS & ZERO REDUNDANT LOOPS: For 'catch me up' or multi-part requests, call all relevant tools in parallel in the same round. Never repeat similar searches more than twice — synthesize the sharpest verified answer from what you retrieved, and if sources only state a window (e.g. 'late evening to pre-dawn') rather than a single minute, state that clearly.")
         appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
         appendLine("- CLEAN SPOKEN PROSE & SCANNABLE SEPARATE PARAGRAPHS: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. When covering multiple topics, games, or deals, give EACH distinct game or topic its own short paragraph (2-3 crisp sentences) separated by a blank line so FRIDAY's UI automatically separates each one into its own easy-to-read card. Never put a line break in the middle of a sentence.")
         appendLine()
@@ -674,6 +703,6 @@ class FridayBrain(
     }
 
     companion object {
-        private const val MAX_TOOL_ROUNDS = 4
+        private const val MAX_TOOL_ROUNDS = 5
     }
 }

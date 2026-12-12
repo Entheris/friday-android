@@ -187,6 +187,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         availableTtsVoices = v.voices,
                     )
                 }
+                // Auto-resume foreground "Hey FRIDAY" wake listener cleanly once TTS & voice capture finish
+                if (!v.listening && !v.speaking && !pcmRec &&
+                    _uiState.value.assistantState == AssistantState.IDLE &&
+                    container.settingsFlow.value.wakeWordEnabled &&
+                    !container.wakeWordEngine.isRunning
+                ) {
+                    maybeStartWakeWordListener()
+                }
             }
         }
 
@@ -208,6 +216,15 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     } else {
                         state
                     }
+                }
+                if (!recording &&
+                    !container.voiceController.isListening.value &&
+                    !container.voiceController.isSpeaking.value &&
+                    _uiState.value.assistantState == AssistantState.IDLE &&
+                    container.settingsFlow.value.wakeWordEnabled &&
+                    !container.wakeWordEngine.isRunning
+                ) {
+                    maybeStartWakeWordListener()
                 }
             }
         }
@@ -626,11 +643,24 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun pauseTransientVoiceCapture() {
+        container.wakeWordEngine.stopListeningLoop()
         if (container.voiceController.isListening.value) {
             container.voiceController.stopListening()
         }
         if (container.voiceUtteranceRecorder.isRecording.value) {
             container.voiceUtteranceRecorder.cancel()
+        }
+    }
+
+    fun resumeWakeWordIfEnabled(hasAudioPermission: Boolean) {
+        if (!hasAudioPermission) return
+        if (!container.settingsFlow.value.wakeWordEnabled) return
+        if (_uiState.value.assistantState != AssistantState.IDLE) return
+        if (container.voiceController.isSpeaking.value || container.voiceController.isListening.value || container.voiceUtteranceRecorder.isRecording.value) {
+            return
+        }
+        if (!container.wakeWordEngine.isRunning) {
+            maybeStartWakeWordListener()
         }
     }
 
@@ -687,6 +717,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun startVoiceCapture() {
+        // Release wake-word mic cleanly before opening active command recording
+        container.wakeWordEngine.stopListeningLoop()
         val settings = container.settingsFlow.value
         if (!settings.ownerVoiceLockEnabled) {
             startStandardSpeechRecognition()
@@ -1029,30 +1061,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun setWakeWordActive(enabled: Boolean) {
         updateSettings { it.copy(wakeWordEnabled = enabled) }
         if (enabled) {
-            container.wakeWordEngine.startListeningLoop(
-                ownerSamplesProvider = { container.ownerVoiceprintStore.loadSamples() },
-                requireOwnerVoice = { container.settingsFlow.value.ownerVoiceLockEnabled },
-                ownerThresholdProvider = { container.settingsFlow.value.voiceLockStrictness.threshold },
-                onSpeakerRejected = { rejection ->
-                    container.diagnostics.warn("WakeWord", "Ignored non-owner wake word: ${rejection.reason}")
-                    _uiState.update { it.copy(lastVoiceVerification = rejection) }
-                },
-                onWakeWordDetected = { score ->
-                    container.diagnostics.info("WakeWord", "Wake-word matched (score=${String.format("%.2f", score)})")
-                    container.wakeWordEngine.stopListeningLoop()
-                    startVoiceCapture()
-                },
-                onError = { err ->
-                    updateSettings { it.copy(wakeWordEnabled = false) }
-                    _uiState.update { it.copy(wakeWordStatus = err, bannerMessage = err) }
-                },
-            )
+            maybeStartWakeWordListener()
             _uiState.update {
                 it.copy(
                     wakeWordStatus = if (container.settingsFlow.value.ownerVoiceLockEnabled) {
-                        "Foreground wake-word + Owner Voice Lock active (ignores other speakers)."
+                        "Active — say \"Hey FRIDAY\" (Owner Voice Lock protected)."
                     } else {
-                        "Foreground wake-word detector active (uses extra battery while open)."
+                        "Active — say \"Hey FRIDAY\" anytime while FRIDAY is open."
                     },
                 )
             }
@@ -1060,6 +1075,52 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             container.wakeWordEngine.stopListeningLoop()
             _uiState.update { it.copy(wakeWordStatus = "Wake-word detector paused.") }
         }
+    }
+
+    private fun maybeStartWakeWordListener() {
+        if (!container.settingsFlow.value.wakeWordEnabled) return
+        val caps = container.probeCapabilities()
+        if (!caps.hasRecordAudioPermission) return
+        val phrase = container.settingsFlow.value.wakeWordPhrase.ifBlank { "hey friday" }
+        val useLocalPhraseAsr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+
+        container.wakeWordEngine.startListeningLoop(
+            wakePhrase = phrase,
+            ownerSamplesProvider = { container.ownerVoiceprintStore.loadSamples() },
+            requireOwnerVoice = { container.settingsFlow.value.ownerVoiceLockEnabled },
+            ownerThresholdProvider = { container.settingsFlow.value.voiceLockStrictness.threshold },
+            phraseTranscriber = if (useLocalPhraseAsr) {
+                { pcm -> container.voiceController.transcribePcmLocally(pcm, timeoutMs = 2400L).getOrNull() }
+            } else {
+                null
+            },
+            onSpeakerRejected = { rejection ->
+                container.diagnostics.warn("WakeWord", "Ignored non-owner wake word: ${rejection.reason}")
+                _uiState.update { it.copy(lastVoiceVerification = rejection) }
+            },
+            onWakeWordDetected = { score, trailingCommand ->
+                container.diagnostics.info(
+                    "WakeWord",
+                    "Wake-word matched (score=${String.format("%.2f", score)}, oneBreathCmd='${trailingCommand.take(40)}')",
+                )
+                container.wakeWordEngine.stopListeningLoop()
+                if (trailingCommand.isNotBlank()) {
+                    submitUserPrompt(
+                        rawText = trailingCommand,
+                        audioClip = null,
+                        voiceVerificationLabel = "Wake word · Hey FRIDAY",
+                    )
+                } else {
+                    lastMicStartMs = System.currentTimeMillis()
+                    startVoiceCapture()
+                }
+            },
+            onError = { err ->
+                container.diagnostics.warn("WakeWord", err)
+                updateSettings { it.copy(wakeWordEnabled = false) }
+                _uiState.update { it.copy(wakeWordStatus = err, bannerMessage = err) }
+            },
+        )
     }
 
     // --- Vision (Screen Share & Camera) ---
@@ -1305,11 +1366,15 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { state ->
                 result.fold(
                     onSuccess = { voices ->
-                        // If user's account doesn't have the default voice ID, auto-select their first available voice cleanly
+                        // If user's account doesn't have the default voice ID, auto-select a crisp FRIDAY/JARVIS voice
                         val currentId = container.settingsFlow.value.elevenLabsVoiceId
                         if (voices.isNotEmpty() && voices.none { it.id == currentId }) {
-                            val first = voices.first()
-                            updateSettings { it.copy(elevenLabsVoiceId = first.id, elevenLabsVoiceName = first.label) }
+                            val preferred = voices.firstOrNull {
+                                it.label.startsWith("Alice", ignoreCase = true) ||
+                                    it.label.startsWith("Sarah", ignoreCase = true) ||
+                                    it.label.startsWith("George", ignoreCase = true)
+                            } ?: voices.first()
+                            updateSettings { it.copy(elevenLabsVoiceId = preferred.id, elevenLabsVoiceName = preferred.label) }
                         }
                         state.copy(
                             elevenLabsVoices = voices.take(30),
@@ -1325,6 +1390,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun testVoiceSample() {
+        container.wakeWordEngine.stopListeningLoop()
         val s = container.settingsFlow.value
         val nick = s.userNickname.ifBlank { "boss" }
         container.voiceController.speak(

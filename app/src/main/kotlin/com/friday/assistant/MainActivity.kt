@@ -220,6 +220,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshCapabilities()
         viewModel.refreshTelemetry()
+        val hasAudio = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO,
+        ) == PackageManager.PERMISSION_GRANTED
+        viewModel.resumeWakeWordIfEnabled(hasAudio)
     }
 
     override fun onStop() {

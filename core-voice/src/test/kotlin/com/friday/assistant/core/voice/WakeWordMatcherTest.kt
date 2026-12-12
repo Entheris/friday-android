@@ -28,6 +28,24 @@ class WakeWordMatcherTest {
         assertFalse(WakeWordMatcher.isMatch(sigSilence, listOf(template)))
     }
 
+    @Test
+    fun `extractWakeCommand detects Hey FRIDAY and extracts one-breath commands`() {
+        val (m1, cmd1) = WakeWordMatcher.extractWakeCommand("Hey Friday")
+        assertTrue(m1)
+        assertTrue(cmd1.isEmpty())
+
+        val (m2, cmd2) = WakeWordMatcher.extractWakeCommand("Hey Friday, play Multo on Spotify")
+        assertTrue(m2)
+        assertTrue("Expected extracted command, got: '$cmd2'", cmd2 == "play Multo on Spotify")
+
+        val (m3, cmd3) = WakeWordMatcher.extractWakeCommand("Okay fry day what time is it")
+        assertTrue(m3)
+        assertTrue(cmd3 == "what time is it")
+
+        val (m4, _) = WakeWordMatcher.extractWakeCommand("Let's grab coffee tomorrow afternoon")
+        assertFalse(m4)
+    }
+
     private fun synthesizePhraseSignal(freqHz: Double, amp: Double): ShortArray {
         val len = 12000
         return ShortArray(len) { i ->

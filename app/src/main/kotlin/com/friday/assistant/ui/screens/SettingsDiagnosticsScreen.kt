@@ -169,7 +169,10 @@ fun SettingsDiagnosticsScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        ) {
                             Button(
                                 onClick = {
                                     if (elevenLabsKeyDraft.isNotBlank()) {
@@ -182,7 +185,7 @@ fun SettingsDiagnosticsScreen(
                             ) { Text("Save Key") }
                             if (uiState.hasElevenLabsKey) {
                                 OutlinedButton(onClick = onFetchElevenLabsVoices, shape = RoundedCornerShape(14.dp)) {
-                                    Text("Fetch My Voices", color = FridayColors.TextPrimary)
+                                    Text("Refresh Voices", color = FridayColors.TextPrimary)
                                 }
                                 OutlinedButton(onClick = { onClearSecret(SecretKeys.ELEVENLABS_API_KEY) }, shape = RoundedCornerShape(14.dp)) {
                                     Text("Remove", color = FridayColors.Crimson)
@@ -585,15 +588,26 @@ fun SettingsDiagnosticsScreen(
 
         // 4. Wake Word & Hands-Free
         item {
-            SettingsCard(title = "Wake Word", accent = FridayColors.TextSecondary) {
+            SettingsCard(
+                title = "Wake Word",
+                accent = if (uiState.settings.wakeWordEnabled) FridayColors.Emerald else FridayColors.TextSecondary,
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Foreground \"Hey FRIDAY\" listener", color = FridayColors.TextPrimary)
-                        Text("${uiState.wakeWordTemplates.size}/5 samples enrolled locally", style = MaterialTheme.typography.labelSmall, color = FridayColors.TextMuted)
+                        Text("Hands-free \"Hey FRIDAY\" listener", color = FridayColors.TextPrimary)
+                        Text(
+                            if (uiState.settings.wakeWordEnabled) {
+                                "Active while open · supports one-breath commands"
+                            } else {
+                                "Works out of the box on Android 13+ · ${uiState.wakeWordTemplates.size}/5 optional voice samples"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uiState.settings.wakeWordEnabled) FridayColors.Emerald else FridayColors.TextMuted,
+                        )
                     }
                     Switch(checked = uiState.settings.wakeWordEnabled, onCheckedChange = onToggleWakeWord)
                 }

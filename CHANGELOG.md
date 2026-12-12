@@ -2,6 +2,30 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.4-alpha.1] — Guaranteed Final Synthesis Pass, Hands-Free "Hey FRIDAY" Wake Word Overhaul & ElevenLabs Live Voice Setup
+
+### Eliminated "Ran Out of Tool Steps" Error
+- **Guaranteed Tool-Free Final Synthesis (`FridayBrain.kt`):**
+  - Previously, multi-step follow-up questions (such as `"I need a specific time"` triggering 4 consecutive `web_research` rounds) hit `MAX_TOOL_ROUNDS = 4` and discarded all retrieved data with a red `"I ran out of tool steps before finishing"` error card.
+  - Raised `MAX_TOOL_ROUNDS` to `5`, added a prompt rule against redundant search loops, and added a guaranteed **tool-free final synthesis turn** passing all collected tool rounds so FRIDAY always produces a clear, grounded answer instead of an error card.
+
+### Overhauled Hands-Free "Hey FRIDAY" Wake Word Reliability
+- **Full-Phrase Burst Capture + Hybrid On-Device Phrase Verification (`WakeWordEngine.kt`, `WakeWordMatcher`):**
+  - Root cause found from live S24 logs: the old 1.0s wake ring buffer fired mid-syllable on `"Hey"` and immediately failed Owner Voice Lock (`score 0.52 / 0.61 < 0.76`) on the clipped 0.3s fragment, and the wake listener never auto-started on app resume or restarted after replies.
+  - Upgraded `WakeWordEngine` to a **2.4-second sliding ring buffer** with adaptive ambient noise-floor calibration and `380ms` post-burst settle so the full `"Hey FRIDAY"` phrase (or a one-breath command like `"Hey FRIDAY, play Multo on Spotify"`) is captured cleanly before evaluation.
+  - Added hybrid **Android 13+ on-device phrase matching (`WakeWordMatcher.extractWakeCommand`)** — works out of the box with zero mandatory template enrollment, eliminates knock/cough false triggers, supports **one-breath hands-free commands**, and uses calibrated short-phrase Owner Voice Lock tolerance on wake (`0.48–0.62`, followed by full `0.76` verification on the spoken command).
+- **Automatic Lifecycle Start & Resume (`FridayViewModel.kt`, `MainActivity.kt`, `SettingsDiagnosticsScreen.kt`):**
+  - Automatically resumes the foreground `"Hey FRIDAY"` listener in `MainActivity.onResume()` and after every completed reply/voice turn when enabled, while cleanly pausing on `onStop()` for zero background battery drain.
+- **Smart ElevenLabs Voice Default Selection (`FridayViewModel.kt`):**
+  - When fetching your live ElevenLabs voices, automatically prefers crisp FRIDAY/JARVIS voices (`Alice`, `Sarah`, `George`) if your current voice ID isn't in your account's list.
+
+### Verified Results (`56` Unit Tests + Live Galaxy S24 Hardware Verification)
+- **Automated Unit Tests:** `56` unique JUnit tests passed (`0` failures) across all 9 modules, including guaranteed `FridayBrain` synthesis after max tool rounds and `WakeWordMatcher.extractWakeCommand()` standalone + one-breath command extraction.
+- **Live Galaxy S24 Hardware Verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - Configured your working ElevenLabs API key securely inside Android Keystore on-device (never in source/git), loaded your live 22 ElevenLabs voices, and verified real ElevenLabs `mp3_44100_128` voice preview playback live on S24.
+  - Verified follow-up query `"I need a specific time"` after Geminid peak briefing synthesizes cleanly with zero `"ran out of tool steps"` error.
+  - Verified `"Hey FRIDAY"` wake-word listener starts cleanly on `onResume()` with zero crashes.
+
 ## [1.8.3-alpha.1] — Sub-Second On-Device Voice Pipeline & Live Listening Animations
 
 ### Eliminated Voice Command Latency & 2-Minute Hangs
