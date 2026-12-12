@@ -1,0 +1,310 @@
+import SwiftUI
+import FridayCore
+
+struct BriefingSheetView: View {
+    @ObservedObject var vm: FridayViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    private var palette: FridayPalette {
+        FridayPalette.forPreset(vm.settings.themePreset)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                LinearGradient(colors: [palette.backgroundTop, palette.backgroundBottom], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+
+                ScrollView(showsIndicators: false) {
+                    VStack(spacing: 14) {
+                        if vm.isLoadingBriefing {
+                            ProgressView("Refreshing live feeds…")
+                                .tint(palette.primary)
+                                .foregroundColor(palette.textMuted)
+                                .padding(.vertical, 20)
+                        }
+
+                        if let w = vm.weather {
+                            briefingCard(
+                                title: "Live Weather · \(w.locationLabel)",
+                                body: w.toBriefString(),
+                                footer: "Open-Meteo · Live"
+                            )
+                        }
+
+                        if !vm.briefingValorant.isEmpty {
+                            briefingCard(
+                                title: "Valorant Live Matches & Patch",
+                                body: vm.briefingValorant,
+                                footer: "VLR.gg · Riot"
+                            )
+                        }
+
+                        if !vm.briefingNews.isEmpty {
+                            briefingCard(
+                                title: "Philippines & Local Headlines",
+                                body: vm.briefingNews,
+                                footer: "Google News PH"
+                            )
+                        }
+
+                        if !vm.briefingGaming.isEmpty {
+                            briefingCard(
+                                title: "Active Free PC Game Drops",
+                                body: vm.briefingGaming,
+                                footer: "GamerPower"
+                            )
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+            .navigationTitle("Live Briefing")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        vm.refreshBriefing()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private func briefingCard(title: String, body: String, footer: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.system(size: 14, weight: .bold, design: .rounded))
+                .foregroundColor(palette.primary)
+            Text(body)
+                .font(.system(size: 13.5, design: .rounded))
+                .foregroundColor(palette.textPrimary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(footer)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundColor(palette.textMuted.opacity(0.75))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(15)
+        .background(palette.surfaceCard)
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(palette.surfaceBorder, lineWidth: 1))
+        .clipShape(RoundedRectangle(cornerRadius: 18))
+    }
+}
+
+struct ControlCenterSheetView: View {
+    @ObservedObject var vm: FridayViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var geminiKeyInput = ""
+    @State private var openAiKeyInput = ""
+    @State private var elevenKeyInput = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Profile & Location") {
+                    TextField("Nickname", text: Binding(
+                        get: { vm.settings.userNickname },
+                        set: { val in vm.updateSettings { $0.userNickname = val } }
+                    ))
+                    TextField("Default City", text: Binding(
+                        get: { vm.settings.defaultCity },
+                        set: { val in vm.updateSettings { $0.defaultCity = val } }
+                    ))
+                }
+
+                Section("Visual Theme") {
+                    Picker("HUD Theme", selection: Binding(
+                        get: { vm.settings.themePreset },
+                        set: { val in vm.updateSettings { $0.themePreset = val } }
+                    )) {
+                        ForEach(FridayThemePreset.allCases) { preset in
+                            Text(preset.label).tag(preset)
+                        }
+                    }
+                }
+
+                Section("AI Engine (iOS Keychain Encrypted)") {
+                    Picker("Provider", selection: Binding(
+                        get: { vm.settings.provider },
+                        set: { val in vm.updateSettings { $0.provider = val } }
+                    )) {
+                        ForEach(FridayAiProvider.allCases) { p in
+                            Text(p.label).tag(p)
+                        }
+                    }
+
+                    if vm.settings.provider == .gemini {
+                        TextField("Gemini Model", text: Binding(
+                            get: { vm.settings.geminiModel },
+                            set: { val in vm.updateSettings { $0.geminiModel = val } }
+                        ))
+                        SecureField(
+                            vm.hasSecret(.geminiApiKey) ? "Gemini Key Saved (paste to replace)" : "Paste Gemini AI Studio Key",
+                            text: $geminiKeyInput
+                        )
+                        Button("Save Gemini Key to Keychain") {
+                            vm.saveSecret(geminiKeyInput, for: .geminiApiKey)
+                            geminiKeyInput = ""
+                        }
+                        .disabled(geminiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    } else if vm.settings.provider == .openAiCompatible {
+                        TextField("Base URL", text: Binding(
+                            get: { vm.settings.openAiBaseUrl },
+                            set: { val in vm.updateSettings { $0.openAiBaseUrl = val } }
+                        ))
+                        TextField("Model", text: Binding(
+                            get: { vm.settings.openAiModel },
+                            set: { val in vm.updateSettings { $0.openAiModel = val } }
+                        ))
+                        SecureField(
+                            vm.hasSecret(.openAiApiKey) ? "OpenAI Key Saved (paste to replace)" : "Paste API Key",
+                            text: $openAiKeyInput
+                        )
+                        Button("Save API Key to Keychain") {
+                            vm.saveSecret(openAiKeyInput, for: .openAiApiKey)
+                            openAiKeyInput = ""
+                        }
+                        .disabled(openAiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+
+                Section("Voice & Hands-Free Wake Word") {
+                    Toggle("Auto-Speak Replies", isOn: Binding(
+                        get: { vm.settings.autoSpeakReplies },
+                        set: { val in vm.updateSettings { $0.autoSpeakReplies = val } }
+                    ))
+                    Toggle("Hands-Free \"Hey FRIDAY\" (Foreground)", isOn: Binding(
+                        get: { vm.settings.wakeWordEnabled },
+                        set: { val in vm.updateSettings { $0.wakeWordEnabled = val } }
+                    ))
+                    Picker("Voice Engine", selection: Binding(
+                        get: { vm.settings.voiceEngine },
+                        set: { val in vm.updateSettings { $0.voiceEngine = val } }
+                    )) {
+                        ForEach(FridayVoiceEngine.allCases) { eng in
+                            Text(eng.label).tag(eng)
+                        }
+                    }
+
+                    if vm.settings.voiceEngine == .elevenLabs {
+                        SecureField(
+                            vm.hasSecret(.elevenLabsApiKey) ? "ElevenLabs Key Saved (paste to replace)" : "Paste ElevenLabs Key",
+                            text: $elevenKeyInput
+                        )
+                        Button("Save ElevenLabs Key") {
+                            vm.saveSecret(elevenKeyInput, for: .elevenLabsApiKey)
+                            elevenKeyInput = ""
+                        }
+                        .disabled(elevenKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                        Picker("Voice", selection: Binding(
+                            get: { vm.settings.elevenLabsVoiceId },
+                            set: { newId in
+                                let name = vm.elevenLabsVoices.first(where: { $0.id == newId })?.label ?? "Voice"
+                                vm.updateSettings {
+                                    $0.elevenLabsVoiceId = newId
+                                    $0.elevenLabsVoiceName = name
+                                }
+                            }
+                        )) {
+                            ForEach(vm.elevenLabsVoices) { voice in
+                                Text("\(voice.label) · \(voice.tone)").tag(voice.id)
+                            }
+                        }
+
+                        Button("Load Voices From My ElevenLabs Account") {
+                            vm.fetchElevenLabsVoices()
+                        }
+
+                        if !vm.voiceStatusMessage.isEmpty {
+                            Text(vm.voiceStatusMessage)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Button("Test Voice Output") {
+                        vm.previewVoice()
+                    }
+                }
+
+                Section("Notes Vault (\(vm.notes.count))") {
+                    if vm.notes.isEmpty {
+                        Text("Say \"Add a note, meeting on Monday\" to auto-resolve calendar dates.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(vm.notes) { note in
+                            HStack {
+                                Button {
+                                    vm.toggleNoteDone(note)
+                                } label: {
+                                    Image(systemName: note.isDone ? "checkmark.circle.fill" : "circle")
+                                        .foregroundColor(note.isDone ? .green : .secondary)
+                                }
+                                .buttonStyle(.plain)
+
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(note.title)
+                                        .strikethrough(note.isDone)
+                                    if !note.dueDateLabel.isEmpty {
+                                        Text(note.dueDateLabel)
+                                            .font(.caption2)
+                                            .foregroundColor(.cyan)
+                                    }
+                                }
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) { vm.deleteNote(note) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("Memory Vault (\(vm.memoryFacts.count))") {
+                    if vm.memoryFacts.isEmpty {
+                        Text("Say \"Remember that my favorite team is PRX\" to save local memory.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    } else {
+                        ForEach(vm.memoryFacts) { fact in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(fact.key).font(.caption.bold())
+                                Text(fact.value).font(.subheadline)
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) { vm.deleteMemory(fact) } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Section("About FRIDAY iOS") {
+                    LabeledContent("Version", value: "1.8.8-alpha.1")
+                    LabeledContent("Minimum iOS", value: "iOS 16.0+")
+                    LabeledContent("Privacy", value: "Local Keychain · Zero embedded keys")
+                }
+            }
+            .navigationTitle("Control Center")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+}

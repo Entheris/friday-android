@@ -1,0 +1,249 @@
+import Foundation
+
+public enum FridayThemePreset: String, Codable, CaseIterable, Sendable, Identifiable {
+    case cyberViolet = "CYBER_VIOLET"
+    case arcCyan = "ARC_CYAN"
+    case liquidTitanium = "LIQUID_TITANIUM"
+    case crimsonTech = "CRIMSON_TECH"
+    case emeraldMatrix = "EMERALD_MATRIX"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .cyberViolet: return "Cyber Violet"
+        case .arcCyan: return "Arc Cyan"
+        case .liquidTitanium: return "Liquid Titanium"
+        case .crimsonTech: return "Crimson Tech"
+        case .emeraldMatrix: return "Emerald Matrix"
+        }
+    }
+}
+
+public enum FridayAiProvider: String, Codable, CaseIterable, Sendable, Identifiable {
+    case gemini = "GEMINI"
+    case openAiCompatible = "OPENAI_COMPATIBLE"
+    case offlineOnly = "OFFLINE_ONLY"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .gemini: return "Gemini"
+        case .openAiCompatible: return "OpenAI-Compat"
+        case .offlineOnly: return "Offline Local"
+        }
+    }
+}
+
+public enum FridayVoiceEngine: String, Codable, CaseIterable, Sendable, Identifiable {
+    case elevenLabs = "ELEVENLABS_NEURAL"
+    case appleSpeech = "SYSTEM_OFFLINE"
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .elevenLabs: return "ElevenLabs Neural"
+        case .appleSpeech: return "Apple Speech"
+        }
+    }
+}
+
+public enum FridayAssistantState: String, Sendable {
+    case idle
+    case listening
+    case thinking
+    case speaking
+    case error
+}
+
+public enum FridayMessageRole: String, Codable, Sendable {
+    case user
+    case assistant
+}
+
+public struct FridayToolTrace: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let toolName: String
+    public let status: String
+    public let durationMs: Int
+    public let outputPreview: String
+
+    public init(
+        id: String = UUID().uuidString,
+        toolName: String,
+        status: String,
+        durationMs: Int = 0,
+        outputPreview: String = ""
+    ) {
+        self.id = id
+        self.toolName = toolName
+        self.status = status
+        self.durationMs = durationMs
+        self.outputPreview = outputPreview
+    }
+}
+
+public struct FridayChatMessage: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let sessionId: String
+    public let role: FridayMessageRole
+    public let content: String
+    public let timestampMs: Int64
+    public let toolTrace: [FridayToolTrace]
+    public let attachmentSummary: String?
+    public let modelUsed: String?
+    public let isError: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        sessionId: String = "default",
+        role: FridayMessageRole,
+        content: String,
+        timestampMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        toolTrace: [FridayToolTrace] = [],
+        attachmentSummary: String? = nil,
+        modelUsed: String? = nil,
+        isError: Bool = false
+    ) {
+        self.id = id
+        self.sessionId = sessionId
+        self.role = role
+        self.content = content
+        self.timestampMs = timestampMs
+        self.toolTrace = toolTrace
+        self.attachmentSummary = attachmentSummary
+        self.modelUsed = modelUsed
+        self.isError = isError
+    }
+}
+
+public struct FridayChatSession: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public var title: String
+    public var updatedAtMs: Int64
+    public var messageCount: Int
+
+    public init(id: String = UUID().uuidString, title: String, updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000), messageCount: Int = 0) {
+        self.id = id
+        self.title = title
+        self.updatedAtMs = updatedAtMs
+        self.messageCount = messageCount
+    }
+}
+
+public struct FridayMemoryFact: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public var key: String
+    public var value: String
+    public var category: String
+    public var updatedAtMs: Int64
+
+    public init(
+        id: String = UUID().uuidString,
+        key: String,
+        value: String,
+        category: String = "general",
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.id = id
+        self.key = key
+        self.value = value
+        self.category = category
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct FridayNoteItem: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public var title: String
+    public var body: String
+    public var isDone: Bool
+    public var dueDateIso: String
+    public var dueDateLabel: String
+    public var createdAtMs: Int64
+
+    public init(
+        id: String = UUID().uuidString,
+        title: String,
+        body: String = "",
+        isDone: Bool = false,
+        dueDateIso: String = "",
+        dueDateLabel: String = "",
+        createdAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.id = id
+        self.title = title
+        self.body = body
+        self.isDone = isDone
+        self.dueDateIso = dueDateIso
+        self.dueDateLabel = dueDateLabel
+        self.createdAtMs = createdAtMs
+    }
+}
+
+public struct FridaySettings: Codable, Sendable, Equatable {
+    public var userNickname: String = "boss"
+    public var defaultCity: String = "Bacolod City"
+    public var provider: FridayAiProvider = .gemini
+    public var geminiModel: String = "gemini-2.5-flash"
+    public var openAiBaseUrl: String = "https://api.openai.com/v1"
+    public var openAiModel: String = "gpt-4o-mini"
+    public var voiceEngine: FridayVoiceEngine = .elevenLabs
+    public var autoSpeakReplies: Bool = true
+    public var elevenLabsVoiceId: String = "Xb7hH8MSUJpSbSDYk0k2"
+    public var elevenLabsVoiceName: String = "Alice"
+    public var elevenLabsModelId: String = "eleven_flash_v2_5"
+    public var wakeWordEnabled: Bool = false
+    public var themePreset: FridayThemePreset = .cyberViolet
+
+    public init() {}
+}
+
+public struct ElevenLabsVoiceOption: Codable, Sendable, Identifiable, Equatable {
+    public let id: String
+    public let label: String
+    public let tone: String
+
+    public init(id: String, label: String, tone: String) {
+        self.id = id
+        self.label = label
+        self.tone = tone
+    }
+
+    public static let defaults: [ElevenLabsVoiceOption] = [
+        .init(id: "Xb7hH8MSUJpSbSDYk0k2", label: "Alice", tone: "British · Confident"),
+        .init(id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah", tone: "Warm · Natural"),
+        .init(id: "JBFqnCBsd6RMkjVDRZzb", label: "George", tone: "British · Warm"),
+        .init(id: "CwhRBWXzGAHq8TQ4Fs17", label: "Roger", tone: "Composed · Clear"),
+    ]
+}
+
+public struct FridayActionEffect: Sendable, Equatable {
+    public let openURL: URL?
+    public let fallbackURL: URL?
+    public let skipAutoSpeak: Bool
+
+    public init(openURL: URL? = nil, fallbackURL: URL? = nil, skipAutoSpeak: Bool = false) {
+        self.openURL = openURL
+        self.fallbackURL = fallbackURL
+        self.skipAutoSpeak = skipAutoSpeak
+    }
+}
+
+public enum FridayToolName {
+    public static let playMusic = "play_music"
+    public static let getWeather = "get_weather"
+    public static let valorantEsports = "valorant_esports"
+    public static let gamingCommunity = "gaming_community"
+    public static let musicCharts = "music_charts"
+    public static let worldMonitor = "world_monitor"
+    public static let webResearch = "web_research"
+    public static let calculate = "calculate"
+    public static let addNote = "add_note"
+    public static let listNotes = "list_notes"
+    public static let saveMemory = "save_memory"
+    public static let searchMemory = "search_memory"
+    public static let deviceStatus = "device_status"
+}

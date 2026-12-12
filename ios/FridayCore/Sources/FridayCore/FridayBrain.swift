@@ -1,0 +1,565 @@
+import Foundation
+
+public struct FridayBrainResponse: Sendable {
+    public let message: FridayChatMessage
+    public let effect: FridayActionEffect
+
+    public init(message: FridayChatMessage, effect: FridayActionEffect = FridayActionEffect()) {
+        self.message = message
+        self.effect = effect
+    }
+}
+
+public protocol FridayLocalToolDelegate: Sendable {
+    func saveMemory(key: String, value: String) async -> String
+    func searchMemory(query: String) async -> String
+    func addNote(title: String) async -> String
+    func listNotes() async -> String
+    func deviceStatusSummary() async -> String
+}
+
+/// Core cross-platform Swift reasoning orchestrator mirroring FRIDAY Android:
+/// - 0ms LocalIntentParser fast-path (Spotify autoplay, weather, calculator, notes, memory, clock)
+/// - Low-latency Gemini REST API (`thinkingBudget: 0`, parallel function calling, guaranteed pure-text synthesis)
+/// - OpenAI-compatible BYOK engine + Offline Local Mode
+public actor FridayBrain {
+    private let integrations: FridayLiveIntegrations
+    private let parser = LocalIntentParser()
+    private let session: URLSession
+
+    public init(integrations: FridayLiveIntegrations = FridayLiveIntegrations(), session: URLSession? = nil) {
+        self.integrations = integrations
+        if let session {
+            self.session = session
+        } else {
+            let cfg = URLSessionConfiguration.default
+            cfg.timeoutIntervalForRequest = 24
+            cfg.timeoutIntervalForResource = 35
+            self.session = URLSession(configuration: cfg)
+        }
+    }
+
+    public func buildGreeting(settings: FridaySettings, weather: WeatherSummary?, openNotesCount: Int) -> String {
+        let nick = settings.userNickname.trimmingCharacters(in: .whitespaces).isEmpty ? "boss" : settings.userNickname
+        let city = settings.defaultCity.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? "Bacolod"
+        let weatherTag = weather.map { " \(city) is \(Int($0.temperatureC.rounded()))° and \($0.condition.lowercased())." } ?? ""
+        let notesTag = openNotesCount > 0 ? " You've got \(openNotesCount) open \(openNotesCount == 1 ? "note" : "notes")." : ""
+        let hour = Calendar.current.component(.hour, from: Date())
+        switch hour {
+        case 0...4: return "Late session, \(nick).\(weatherTag)\(notesTag) What are we diving into?"
+        case 5...11: return "Good morning, \(nick).\(weatherTag)\(notesTag) Ready for your briefing?"
+        case 12...17: return "Good afternoon, \(nick).\(weatherTag)\(notesTag) What's next on deck?"
+        default: return "Good evening, \(nick).\(weatherTag)\(notesTag) Systems are sharp — what do you need?"
+        }
+    }
+
+    public func handleTurn(
+        prompt: String,
+        sessionId: String,
+        history: [FridayChatMessage],
+        memoryFacts: [FridayMemoryFact],
+        notes: [FridayNoteItem],
+        settings: FridaySettings,
+        geminiApiKey: String?,
+        openAiApiKey: String?,
+        localDelegate: FridayLocalToolDelegate,
+        onStatus: @Sendable (String) async -> Void
+    ) async -> FridayBrainResponse {
+        let clean = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Step 1: Deterministic fast-path (0ms LLM bypass for Spotify, calculator, notes, memory, clock, weather, news)
+        if let local = parser.parse(clean) {
+            await onStatus(friendlyCue(for: local.toolName, nick: settings.userNickname))
+            let start = Date()
+            let (summary, effect) = await executeTool(
+                name: local.toolName,
+                arguments: local.arguments,
+                settings: settings,
+                localDelegate: localDelegate
+            )
+            let durMs = Int(Date().timeIntervalSince(start) * 1000)
+            let trace = FridayToolTrace(toolName: local.toolName, status: "OK", durationMs: durMs, outputPreview: String(summary.prefix(160)))
+            return FridayBrainResponse(
+                message: FridayChatMessage(
+                    sessionId: sessionId,
+                    role: .assistant,
+                    content: summary,
+                    toolTrace: [trace],
+                    modelUsed: "local-fast-path"
+                ),
+                effect: effect
+            )
+        }
+
+        // Step 2: Provider routing
+        switch settings.provider {
+        case .offlineOnly:
+            return FridayBrainResponse(
+                message: FridayChatMessage(
+                    sessionId: sessionId,
+                    role: .assistant,
+                    content: "Offline local mode is active. Local tools (Spotify playback, weather, notes, memory, calculator, clock) work offline or without an AI key; add a Gemini or OpenAI-compatible key in Settings for open-ended reasoning.",
+                    modelUsed: "offline-local"
+                )
+            )
+        case .openAiCompatible:
+            return await runOpenAiTurn(
+                prompt: clean,
+                sessionId: sessionId,
+                history: history,
+                memoryFacts: memoryFacts,
+                notes: notes,
+                settings: settings,
+                apiKey: openAiApiKey ?? ""
+            )
+        case .gemini:
+            return await runGeminiTurn(
+                prompt: clean,
+                sessionId: sessionId,
+                history: history,
+                memoryFacts: memoryFacts,
+                notes: notes,
+                settings: settings,
+                apiKey: geminiApiKey ?? "",
+                localDelegate: localDelegate,
+                onStatus: onStatus
+            )
+        }
+    }
+
+    // MARK: - Gemini Function-Calling Loop + Guaranteed Pure-Text Synthesis
+    private func runGeminiTurn(
+        prompt: String,
+        sessionId: String,
+        history: [FridayChatMessage],
+        memoryFacts: [FridayMemoryFact],
+        notes: [FridayNoteItem],
+        settings: FridaySettings,
+        apiKey: String,
+        localDelegate: FridayLocalToolDelegate,
+        onStatus: @Sendable (String) async -> Void
+    ) async -> FridayBrainResponse {
+        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            return FridayBrainResponse(
+                message: FridayChatMessage(
+                    sessionId: sessionId,
+                    role: .assistant,
+                    content: "Gemini API key is not configured yet. Open Settings → AI Engine to paste your Google AI Studio key (stored encrypted in your iPhone Keychain). Local commands like \"Play Multo on Spotify\", \"weather in Bacolod\", and \"add a note\" already work right away!",
+                    modelUsed: "unconfigured"
+                )
+            )
+        }
+
+        let model = settings.geminiModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "gemini-2.5-flash" : settings.geminiModel
+        let sysPrompt = buildSystemPrompt(settings: settings, memoryFacts: memoryFacts, notes: notes)
+        var traces: [FridayToolTrace] = []
+        var gatheredEvidence: [(String, String)] = []
+        var effect = FridayActionEffect()
+        var toolRounds: [([String: Any], [[String: Any]])] = []
+
+        for round in 0..<3 {
+            let result = await callGeminiRest(
+                apiKey: key,
+                model: model,
+                systemPrompt: sysPrompt,
+                history: history,
+                userPrompt: prompt,
+                toolRounds: toolRounds,
+                includeTools: true
+            )
+            switch result {
+            case .text(let answer):
+                return FridayBrainResponse(
+                    message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: answer, toolTrace: traces, modelUsed: "gemini/\(model)"),
+                    effect: effect
+                )
+            case .error(let errMsg):
+                return FridayBrainResponse(
+                    message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: "Couldn't reach Gemini: \(errMsg)", toolTrace: traces, modelUsed: "gemini/\(model)", isError: true),
+                    effect: effect
+                )
+            case .toolCalls(let rawModelContent, let calls):
+                if let first = calls.first {
+                    await onStatus(friendlyCue(for: first.name, nick: settings.userNickname))
+                }
+                var responseParts: [[String: Any]] = []
+                for call in calls {
+                    let start = Date()
+                    let (out, callEffect) = await executeTool(name: call.name, arguments: call.arguments, settings: settings, localDelegate: localDelegate)
+                    if callEffect.openURL != nil { effect = callEffect }
+                    let ms = Int(Date().timeIntervalSince(start) * 1000)
+                    traces.append(FridayToolTrace(toolName: call.name, status: "OK", durationMs: ms, outputPreview: String(out.prefix(160))))
+                    gatheredEvidence.append((call.name, out))
+                    responseParts.append([
+                        "functionResponse": [
+                            "name": call.name,
+                            "response": ["status": "ok", "result": out],
+                        ],
+                    ])
+                }
+
+                // Direct-action single-round fast-finish for instant music/note actions
+                if calls.count == 1 && calls[0].name == FridayToolName.playMusic, let summary = gatheredEvidence.last?.1 {
+                    return FridayBrainResponse(
+                        message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: summary, toolTrace: traces, modelUsed: "gemini/\(model)+fast"),
+                        effect: effect
+                    )
+                }
+                toolRounds.append((rawModelContent, responseParts))
+                _ = round
+            }
+        }
+
+        // Guaranteed pure-text final synthesis pass (never fails with "ran out of tool steps"!)
+        await onStatus("Synthesizing verified answer…")
+        let evidenceText = gatheredEvidence.enumerated().map { idx, pair in
+            "[Check \(idx + 1): \(pair.0)]\n\(String(pair.1.prefix(1400)))"
+        }.joined(separator: "\n\n")
+        let synthPrompt = "The user asked: \"\(prompt)\"\n\nVerified live tool results:\n\(evidenceText)\n\nGive a crisp, direct FRIDAY answer grounded strictly in the verified results above."
+        let synth = await callGeminiRest(
+            apiKey: key,
+            model: model,
+            systemPrompt: sysPrompt,
+            history: history,
+            userPrompt: synthPrompt,
+            toolRounds: [],
+            includeTools: false
+        )
+        if case .text(let answer) = synth {
+            return FridayBrainResponse(
+                message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: answer, toolTrace: traces, modelUsed: "gemini/\(model)"),
+                effect: effect
+            )
+        }
+        return FridayBrainResponse(
+            message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: evidenceText.isEmpty ? "No answer returned." : evidenceText, toolTrace: traces, modelUsed: "gemini/\(model)"),
+            effect: effect
+        )
+    }
+
+    private enum GeminiCallOutcome {
+        case text(String)
+        case toolCalls([String: Any], [(name: String, arguments: [String: String])])
+        case error(String)
+    }
+
+    private func callGeminiRest(
+        apiKey: String,
+        model: String,
+        systemPrompt: String,
+        history: [FridayChatMessage],
+        userPrompt: String,
+        toolRounds: [([String: Any], [[String: Any]])],
+        includeTools: Bool
+    ) async -> GeminiCallOutcome {
+        guard let url = URL(string: "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent") else {
+            return .error("Invalid Gemini model URL.")
+        }
+
+        var contents: [[String: Any]] = []
+        for msg in history.suffix(8) where !msg.isError && !msg.content.isEmpty {
+            let role = msg.role == .user ? "user" : "model"
+            if contents.isEmpty && role != "user" { continue }
+            contents.append(["role": role, "parts": [["text": msg.content]]])
+        }
+        if let lastRole = contents.last?["role"] as? String, lastRole == "user" {
+            contents.removeLast()
+        }
+        contents.append(["role": "user", "parts": [["text": userPrompt]]])
+        for (modelContent, userParts) in toolRounds {
+            contents.append(modelContent)
+            contents.append(["role": "user", "parts": userParts])
+        }
+
+        var payload: [String: Any] = [
+            "system_instruction": ["parts": [["text": systemPrompt]]],
+            "contents": contents,
+            "generationConfig": [
+                "temperature": 0.35,
+                "maxOutputTokens": 900,
+            ],
+        ]
+        if model.lowercased().hasPrefix("gemini-2.5-flash") {
+            var gen = payload["generationConfig"] as? [String: Any] ?? [:]
+            gen["thinkingConfig"] = ["thinkingBudget": toolRounds.isEmpty ? 0 : 128]
+            payload["generationConfig"] = gen
+        }
+        if includeTools {
+            payload["tools"] = [["function_declarations": geminiToolDeclarations()]]
+        }
+
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else {
+            return .error("Failed to encode Gemini payload.")
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(status) else {
+                let raw = String(data: data, encoding: .utf8) ?? "HTTP \(status)"
+                return .error("HTTP \(status): \(String(raw.prefix(180)))")
+            }
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candidates = root["candidates"] as? [[String: Any]],
+                  let content = candidates.first?["content"] as? [String: Any],
+                  let parts = content["parts"] as? [[String: Any]] else {
+                return .error("Empty Gemini response.")
+            }
+
+            var calls: [(String, [String: String])] = []
+            var textPieces: [String] = []
+            for p in parts {
+                if let fc = p["functionCall"] as? [String: Any], let name = fc["name"] as? String {
+                    let rawArgs = fc["args"] as? [String: Any] ?? [:]
+                    let strArgs = rawArgs.mapValues { "\($0)" }
+                    calls.append((name, strArgs))
+                } else if (p["thought"] as? Bool) != true, let t = p["text"] as? String, !t.isEmpty {
+                    textPieces.append(t)
+                }
+            }
+            if !calls.isEmpty {
+                return .toolCalls(content, calls)
+            }
+            let final = textPieces.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            return final.isEmpty ? .error("Gemini returned no text.") : .text(final)
+        } catch {
+            return .error(error.localizedDescription)
+        }
+    }
+
+    private func runOpenAiTurn(
+        prompt: String,
+        sessionId: String,
+        history: [FridayChatMessage],
+        memoryFacts: [FridayMemoryFact],
+        notes: [FridayNoteItem],
+        settings: FridaySettings,
+        apiKey: String
+    ) async -> FridayBrainResponse {
+        let base = settings.openAiBaseUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: "\(base)/chat/completions") else {
+            return FridayBrainResponse(message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: "Invalid OpenAI Base URL.", isError: true))
+        }
+        var msgs: [[String: String]] = [["role": "system", "content": buildSystemPrompt(settings: settings, memoryFacts: memoryFacts, notes: notes)]]
+        for m in history.suffix(8) where !m.isError {
+            msgs.append(["role": m.role == .user ? "user" : "assistant", "content": m.content])
+        }
+        msgs.append(["role": "user", "content": prompt])
+
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: ["model": settings.openAiModel, "messages": msgs, "temperature": 0.35])
+
+        do {
+            let (data, resp) = try await session.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code),
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = root["choices"] as? [[String: Any]],
+                  let content = (choices.first?["message"] as? [String: Any])?["content"] as? String else {
+                return FridayBrainResponse(message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: "OpenAI-compatible request failed (HTTP \(code)).", isError: true))
+            }
+            return FridayBrainResponse(message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: content.trimmingCharacters(in: .whitespacesAndNewlines), modelUsed: settings.openAiModel))
+        } catch {
+            return FridayBrainResponse(message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: "Network error: \(error.localizedDescription)", isError: true))
+        }
+    }
+
+    // MARK: - Tool Execution
+    private func executeTool(
+        name: String,
+        arguments: [String: String],
+        settings: FridaySettings,
+        localDelegate: FridayLocalToolDelegate
+    ) async -> (String, FridayActionEffect) {
+        switch name {
+        case FridayToolName.playMusic:
+            let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !query.isEmpty else { return ("Tell me what song or artist you want to play.", FridayActionEffect()) }
+            if let resolved = await integrations.resolveSpotifyTrack(query: query) {
+                let appUrl = URL(string: "spotify:track:\(resolved.trackId):play")
+                let webUrl = URL(string: "https://open.spotify.com/track/\(resolved.trackId)")
+                let byPart = resolved.artist.isEmpty ? "" : " by \(resolved.artist)"
+                return (
+                    "Now playing \"\(resolved.title)\"\(byPart) on Spotify.",
+                    FridayActionEffect(openURL: appUrl, fallbackURL: webUrl, skipAutoSpeak: true)
+                )
+            }
+            let enc = query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? query
+            return (
+                "Opening Spotify for \"\(query)\".",
+                FridayActionEffect(openURL: URL(string: "spotify:search:\(enc)"), fallbackURL: URL(string: "https://open.spotify.com/search/\(enc)"), skipAutoSpeak: true)
+            )
+
+        case FridayToolName.getWeather:
+            let city = (arguments["city"] ?? "").isEmpty ? settings.defaultCity : (arguments["city"] ?? settings.defaultCity)
+            do {
+                let report = try await integrations.fetchWeather(city: city)
+                return (report.toBriefString(), FridayActionEffect())
+            } catch {
+                return ("Weather lookup failed: \(error.localizedDescription)", FridayActionEffect())
+            }
+
+        case FridayToolName.valorantEsports:
+            let text = await integrations.fetchValorantLiveBrief(teamFilter: arguments["team"] ?? "")
+            return (text, FridayActionEffect())
+
+        case FridayToolName.gamingCommunity:
+            let text = await integrations.fetchGamingDealsAndFreeDrops()
+            return (text, FridayActionEffect())
+
+        case FridayToolName.musicCharts:
+            let country = arguments["country"] ?? "philippines"
+            let limit = Int(arguments["limit"] ?? "10") ?? 10
+            let text = await integrations.fetchMusicCharts(country: country, limit: limit)
+            return (text, FridayActionEffect())
+
+        case FridayToolName.worldMonitor, FridayToolName.webResearch:
+            let q = arguments["query"] ?? arguments["query_or_url"] ?? "\(settings.defaultCity) Philippines news"
+            let text = await integrations.fetchNews(query: q)
+            return (text, FridayActionEffect())
+
+        case FridayToolName.calculate:
+            let expr = arguments["expression"] ?? ""
+            do {
+                let val = try SafeMathEvaluator.evaluate(expr)
+                let fmt = val.truncatingRemainder(dividingBy: 1) == 0 ? "\(Int64(val))" : String(format: "%.6g", val)
+                return ("\(expr) = \(fmt)", FridayActionEffect())
+            } catch {
+                return ("Calculation error: \(error.localizedDescription)", FridayActionEffect())
+            }
+
+        case FridayToolName.addNote:
+            return (await localDelegate.addNote(title: arguments["title"] ?? ""), FridayActionEffect())
+        case FridayToolName.listNotes:
+            return (await localDelegate.listNotes(), FridayActionEffect())
+        case FridayToolName.saveMemory:
+            return (await localDelegate.saveMemory(key: arguments["key"] ?? "", value: arguments["value"] ?? ""), FridayActionEffect())
+        case FridayToolName.searchMemory:
+            return (await localDelegate.searchMemory(query: arguments["query"] ?? ""), FridayActionEffect())
+        case FridayToolName.deviceStatus:
+            return (await localDelegate.deviceStatusSummary(), FridayActionEffect())
+        default:
+            return ("Unknown tool '\(name)'.", FridayActionEffect())
+        }
+    }
+
+    private func buildSystemPrompt(settings: FridaySettings, memoryFacts: [FridayMemoryFact], notes: [FridayNoteItem]) -> String {
+        let nick = settings.userNickname.isEmpty ? "boss" : settings.userNickname
+        let fmt = DateFormatter()
+        fmt.dateFormat = "EEEE, MMM d, yyyy · h:mm a zzz"
+        var lines = [
+            "You are FRIDAY — sharp, warm, composed, hyper-accurate pocket AI assistant for iOS (Tony Stark's FRIDAY & JARVIS elevated).",
+            "Address the user naturally as '\(nick)' when appropriate. Never use raw markdown asterisks or # headings; separate distinct topics into clean 2-3 sentence paragraphs so the iOS HUD renders crisp individual cards.",
+            "Always call live tools directly rather than telling the user to check another website. For Valorant, always lead with LIVE NOW ongoing matches (exact map name and current round score) FIRST before upcoming matches.",
+            "Current local time: \(fmt.string(from: Date()))",
+            "Home city: \(settings.defaultCity)",
+        ]
+        if !memoryFacts.isEmpty {
+            lines.append("Saved memory facts:\n" + memoryFacts.prefix(15).map { "- \($0.key): \($0.value)" }.joined(separator: "\n"))
+        }
+        let openNotes = notes.filter { !$0.isDone }
+        if !openNotes.isEmpty {
+            lines.append("Open notes:\n" + openNotes.prefix(8).map { "- \($0.title)\($0.dueDateLabel.isEmpty ? "" : " [\($0.dueDateLabel)]")" }.joined(separator: "\n"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func geminiToolDeclarations() -> [[String: Any]] {
+        [
+            ["name": FridayToolName.valorantEsports, "description": "Fetch real-time LIVE ongoing Valorant matches (exact active map & round score), upcoming schedule, recent results, and live patch version.", "parameters": ["type": "OBJECT", "properties": ["team": ["type": "STRING", "description": "Optional team or matchup filter, e.g. ENVY vs LOUD"]]]],
+            ["name": FridayToolName.getWeather, "description": "Fetch live current weather and high/low for any city.", "parameters": ["type": "OBJECT", "properties": ["city": ["type": "STRING", "description": "City name (defaults to Bacolod City)"]]]],
+            ["name": FridayToolName.playMusic, "description": "Play a song or artist directly on Spotify.", "parameters": ["type": "OBJECT", "properties": ["query": ["type": "STRING", "description": "Song title and optional artist"]], "required": ["query"]]],
+            ["name": FridayToolName.musicCharts, "description": "Fetch live Spotify Daily Top Songs for Philippines or Global.", "parameters": ["type": "OBJECT", "properties": ["country": ["type": "STRING", "description": "philippines or global"], "limit": ["type": "STRING", "description": "Number of songs (default 10)"]]]],
+            ["name": FridayToolName.gamingCommunity, "description": "Fetch active free PC game giveaways and gaming drops."],
+            ["name": FridayToolName.webResearch, "description": "Search live Philippines, Bacolod, and global news headlines.", "parameters": ["type": "OBJECT", "properties": ["query": ["type": "STRING", "description": "Search topic"]], "required": ["query"]]],
+            ["name": FridayToolName.addNote, "description": "Save a local note or reminder with automatic calendar date resolution.", "parameters": ["type": "OBJECT", "properties": ["title": ["type": "STRING", "description": "Note text"]], "required": ["title"]]],
+            ["name": FridayToolName.listNotes, "description": "List active saved notes."],
+            ["name": FridayToolName.saveMemory, "description": "Save a personal fact to local memory.", "parameters": ["type": "OBJECT", "properties": ["key": ["type": "STRING"], "value": ["type": "STRING"]], "required": ["key", "value"]]],
+            ["name": FridayToolName.calculate, "description": "Evaluate exact arithmetic expressions.", "parameters": ["type": "OBJECT", "properties": ["expression": ["type": "STRING"]], "required": ["expression"]]],
+        ]
+    }
+
+    private func friendlyCue(for tool: String, nick: String) -> String {
+        switch tool {
+        case FridayToolName.playMusic: return "Queuing track on Spotify…"
+        case FridayToolName.valorantEsports: return "Checking live Valorant scores & maps…"
+        case FridayToolName.getWeather: return "Checking live forecast…"
+        case FridayToolName.musicCharts: return "Pulling live Spotify charts…"
+        case FridayToolName.gamingCommunity: return "Scanning free PC game drops…"
+        case FridayToolName.webResearch, FridayToolName.worldMonitor: return "Checking latest Philippines & world news…"
+        default: return "On it, \(nick.isEmpty ? "boss" : nick)…"
+        }
+    }
+}
+
+/// Pure-Swift ElevenLabs Neural Speech client (`mp3_44100_128`, Free + Paid tiers).
+public struct ElevenLabsClient: Sendable {
+    public init() {}
+
+    public func synthesize(text: String, apiKey: String, voiceId: String, modelId: String = "eleven_flash_v2_5") async throws -> Data {
+        let clean = Self.sanitizeForSpeech(text)
+        guard !clean.isEmpty else { throw NSError(domain: "ElevenLabs", code: 400, userInfo: [NSLocalizedDescriptionKey: "Empty text"]) }
+        let vid = voiceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Xb7hH8MSUJpSbSDYk0k2" : voiceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(vid)?output_format=mp3_44100_128") else {
+            throw URLError(.badURL)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "xi-api-key")
+        req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try JSONSerialization.data(withJSONObject: [
+            "text": clean,
+            "model_id": modelId,
+            "voice_settings": ["stability": 0.48, "similarity_boost": 0.78, "style": 0.18, "use_speaker_boost": true],
+        ])
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code), data.count > 128 else {
+            throw NSError(domain: "ElevenLabs", code: code, userInfo: [NSLocalizedDescriptionKey: "ElevenLabs HTTP \(code)"])
+        }
+        return data
+    }
+
+    public func fetchVoices(apiKey: String) async throws -> [ElevenLabsVoiceOption] {
+        guard let url = URL(string: "https://api.elevenlabs.io/v1/voices") else { throw URLError(.badURL) }
+        var req = URLRequest(url: url)
+        req.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "xi-api-key")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200...299).contains(code),
+              let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let voices = root["voices"] as? [[String: Any]] else {
+            throw NSError(domain: "ElevenLabs", code: code, userInfo: [NSLocalizedDescriptionKey: "Voice fetch failed (HTTP \(code))."])
+        }
+        return voices.compactMap { v in
+            guard let id = v["voice_id"] as? String, let rawName = v["name"] as? String else { return nil }
+            let short = rawName.components(separatedBy: " - ").first?.trimmingCharacters(in: .whitespaces) ?? rawName
+            let labels = v["labels"] as? [String: Any]
+            let accent = (labels?["accent"] as? String ?? "").capitalized
+            let desc = (labels?["description"] as? String ?? "").capitalized
+            let tone = [accent, desc].filter { !$0.isEmpty }.joined(separator: " · ")
+            return ElevenLabsVoiceOption(id: id, label: short, tone: tone.isEmpty ? "Neural" : tone)
+        }
+    }
+
+    public static func sanitizeForSpeech(_ text: String) -> String {
+        text.replacingOccurrences(of: #"```[\s\S]*?```"#, with: " code snippet ", options: .regularExpression)
+            .replacingOccurrences(of: #"[*_`#>\[\]]"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"https?://\S+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .prefix(1000)
+            .description
+    }
+}

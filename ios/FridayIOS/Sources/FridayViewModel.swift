@@ -1,0 +1,382 @@
+import Foundation
+import SwiftUI
+import UIKit
+import FridayCore
+
+@MainActor
+final class FridayViewModel: ObservableObject {
+    @Published var settings: FridaySettings
+    @Published var assistantState: FridayAssistantState = .idle
+    @Published var statusLine: String = "Standing by"
+    @Published var greetingLine: String = "Standing by, boss."
+    @Published var activeSessionId: String
+    @Published var sessions: [FridayChatSession]
+    @Published var messages: [FridayChatMessage]
+    @Published var memoryFacts: [FridayMemoryFact]
+    @Published var notes: [FridayNoteItem]
+    @Published var weather: WeatherSummary?
+    @Published var briefingNews: String = ""
+    @Published var briefingValorant: String = ""
+    @Published var briefingGaming: String = ""
+    @Published var isLoadingBriefing = false
+    @Published var elevenLabsVoices: [ElevenLabsVoiceOption] = ElevenLabsVoiceOption.defaults
+    @Published var voiceStatusMessage: String = ""
+
+    let voice = VoiceAndWakeManager()
+
+    private let brain: FridayBrain
+    private let integrations: FridayLiveIntegrations
+    private let store = LocalPersistenceStore.shared
+    private let vault = KeychainSecretVault.shared
+    private let elevenLabs = ElevenLabsClient()
+    private var snapshot: FridayLocalSnapshot
+
+    init() {
+        let loaded = LocalPersistenceStore.shared.load()
+        self.snapshot = loaded
+        self.settings = loaded.settings
+        self.memoryFacts = loaded.memoryFacts
+        self.notes = loaded.notes
+
+        let sid = loaded.activeSessionId.isEmpty ? "default" : loaded.activeSessionId
+        self.activeSessionId = sid
+        if loaded.sessions.isEmpty {
+            let initial = FridayChatSession(id: sid, title: "New Conversation")
+            self.sessions = [initial]
+            self.snapshot.sessions = [initial]
+        } else {
+            self.sessions = loaded.sessions
+        }
+        self.messages = loaded.messagesBySession[sid] ?? []
+
+        let live = FridayLiveIntegrations()
+        self.integrations = live
+        self.brain = FridayBrain(integrations: live)
+
+        wireVoiceCallbacks()
+        Task { await bootstrap() }
+    }
+
+    private func wireVoiceCallbacks() {
+        voice.onCommandCaptured = { [weak self] transcript in
+            guard let self else { return }
+            self.submitPrompt(transcript, fromVoice: true)
+        }
+        voice.onWakeTriggered = { [weak self] oneBreathCommand in
+            guard let self else { return }
+            if !oneBreathCommand.isEmpty {
+                self.submitPrompt(oneBreathCommand, fromVoice: true)
+            } else {
+                self.assistantState = .listening
+                self.statusLine = "Heard \"Hey FRIDAY\" · Speak now"
+                self.voice.startActiveCommand(playWakeChime: false)
+            }
+        }
+    }
+
+    private func bootstrap() async {
+        // Pre-warm Spotify Top 400 charts and Bacolod weather in parallel
+        async let warmCharts: Void = integrations.warmSpotifyCharts()
+        async let weatherFetch = try? integrations.fetchWeather(city: settings.defaultCity)
+        let (_, w) = await (warmCharts, weatherFetch)
+        self.weather = w
+        self.greetingLine = await brain.buildGreeting(
+            settings: settings,
+            weather: w,
+            openNotesCount: notes.filter { !$0.isDone }.count
+        )
+        if settings.wakeWordEnabled {
+            voice.setWakeWordEnabled(true)
+        }
+    }
+
+    // MARK: - Prompt Handling
+    func submitPrompt(_ raw: String, fromVoice: Bool = false) {
+        let prompt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !prompt.isEmpty else { return }
+
+        voice.stopSpeaking()
+        voice.pauseWakeForBusyState()
+
+        let userMsg = FridayChatMessage(
+            sessionId: activeSessionId,
+            role: .user,
+            content: prompt,
+            attachmentSummary: fromVoice ? "Voice" : nil
+        )
+        appendMessage(userMsg)
+        assistantState = .thinking
+        statusLine = "Processing…"
+
+        let historySnapshot = messages
+        let memSnapshot = memoryFacts
+        let notesSnapshot = notes
+        let currentSettings = settings
+        let geminiKey = vault.get(.geminiApiKey)
+        let openAiKey = vault.get(.openAiApiKey)
+        let sid = activeSessionId
+
+        Task {
+            let response = await brain.handleTurn(
+                prompt: prompt,
+                sessionId: sid,
+                history: historySnapshot,
+                memoryFacts: memSnapshot,
+                notes: notesSnapshot,
+                settings: currentSettings,
+                geminiApiKey: geminiKey,
+                openAiApiKey: openAiKey,
+                localDelegate: self,
+                onStatus: { [weak self] cue in
+                    await MainActor.run {
+                        self?.statusLine = cue
+                    }
+                }
+            )
+
+            self.appendMessage(response.message)
+            self.assistantState = response.message.isError ? .error : .idle
+            self.statusLine = response.message.isError ? "Check connection" : "Standing by"
+
+            if let primary = response.effect.openURL {
+                self.openExternalURL(primary, fallback: response.effect.fallbackURL)
+            }
+
+            if currentSettings.autoSpeakReplies && !response.effect.skipAutoSpeak && !response.message.isError {
+                self.assistantState = .speaking
+                self.voice.speak(
+                    text: response.message.content,
+                    settings: currentSettings,
+                    elevenLabsKey: self.vault.get(.elevenLabsApiKey)
+                )
+            } else {
+                self.voice.resumeWakeIfNeeded()
+            }
+        }
+    }
+
+    func toggleMic() {
+        if voice.isListening {
+            voice.toggleActiveListening()
+            assistantState = .idle
+            statusLine = "Standing by"
+        } else {
+            assistantState = .listening
+            statusLine = "Listening · Speak freely"
+            voice.toggleActiveListening()
+        }
+    }
+
+    func stopSpeaking() {
+        voice.stopSpeaking()
+        if assistantState == .speaking {
+            assistantState = .idle
+            statusLine = "Standing by"
+        }
+        voice.resumeWakeIfNeeded()
+    }
+
+    // MARK: - Sessions & History
+    func startNewSession() {
+        let sid = UUID().uuidString
+        let session = FridayChatSession(id: sid, title: "New Conversation")
+        sessions.insert(session, at: 0)
+        activeSessionId = sid
+        messages = []
+        persist()
+    }
+
+    func selectSession(_ session: FridayChatSession) {
+        activeSessionId = session.id
+        messages = snapshot.messagesBySession[session.id] ?? []
+        persist()
+    }
+
+    func deleteSession(_ session: FridayChatSession) {
+        sessions.removeAll { $0.id == session.id }
+        snapshot.messagesBySession.removeValue(forKey: session.id)
+        if activeSessionId == session.id {
+            if let first = sessions.first {
+                selectSession(first)
+            } else {
+                startNewSession()
+            }
+        } else {
+            persist()
+        }
+    }
+
+    // MARK: - Live Briefing Refresh
+    func refreshBriefing() {
+        isLoadingBriefing = true
+        let city = settings.defaultCity
+        Task {
+            async let w = try? integrations.fetchWeather(city: city)
+            async let news = integrations.fetchNews(query: "\(city) Philippines news")
+            async let val = integrations.fetchValorantLiveBrief()
+            async let gaming = integrations.fetchGamingDealsAndFreeDrops()
+            let (weatherRes, newsRes, valRes, gamingRes) = await (w, news, val, gaming)
+            self.weather = weatherRes
+            self.briefingNews = newsRes
+            self.briefingValorant = valRes
+            self.briefingGaming = gamingRes
+            self.isLoadingBriefing = false
+        }
+    }
+
+    // MARK: - Settings & Keychain Helpers
+    func updateSettings(_ mutate: (inout FridaySettings) -> Void) {
+        let oldWake = settings.wakeWordEnabled
+        mutate(&settings)
+        if settings.wakeWordEnabled != oldWake {
+            voice.setWakeWordEnabled(settings.wakeWordEnabled)
+        }
+        persist()
+    }
+
+    func saveSecret(_ value: String, for key: FridaySecretKey) {
+        vault.set(value, for: key)
+        objectWillChange.send()
+    }
+
+    func hasSecret(_ key: FridaySecretKey) -> Bool {
+        vault.hasKey(key)
+    }
+
+    func fetchElevenLabsVoices() {
+        guard let key = vault.get(.elevenLabsApiKey), !key.isEmpty else {
+            voiceStatusMessage = "Paste your ElevenLabs key first."
+            return
+        }
+        voiceStatusMessage = "Loading voices…"
+        Task {
+            do {
+                let list = try await elevenLabs.fetchVoices(apiKey: key)
+                if !list.isEmpty {
+                    self.elevenLabsVoices = list
+                    self.voiceStatusMessage = "Loaded \(list.count) voices from your ElevenLabs account."
+                }
+            } catch {
+                self.voiceStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
+    func previewVoice() {
+        voice.speak(
+            text: "All systems online, \(settings.userNickname). FRIDAY iOS is ready whenever you need me.",
+            settings: settings,
+            elevenLabsKey: vault.get(.elevenLabsApiKey)
+        )
+    }
+
+    func toggleNoteDone(_ note: FridayNoteItem) {
+        if let idx = notes.firstIndex(where: { $0.id == note.id }) {
+            notes[idx].isDone.toggle()
+            persist()
+        }
+    }
+
+    func deleteNote(_ note: FridayNoteItem) {
+        notes.removeAll { $0.id == note.id }
+        persist()
+    }
+
+    func deleteMemory(_ fact: FridayMemoryFact) {
+        memoryFacts.removeAll { $0.id == fact.id }
+        persist()
+    }
+
+    // MARK: - Persistence & URL Launch
+    private func appendMessage(_ msg: FridayChatMessage) {
+        messages.append(msg)
+        snapshot.messagesBySession[activeSessionId] = messages
+        if let idx = sessions.firstIndex(where: { $0.id == activeSessionId }) {
+            sessions[idx].messageCount = messages.count
+            sessions[idx].updatedAtMs = msg.timestampMs
+            if sessions[idx].title == "New Conversation" && msg.role == .user {
+                sessions[idx].title = String(msg.content.prefix(42))
+            }
+        }
+        persist()
+    }
+
+    private func persist() {
+        snapshot.settings = settings
+        snapshot.sessions = sessions
+        snapshot.activeSessionId = activeSessionId
+        snapshot.messagesBySession[activeSessionId] = messages
+        snapshot.memoryFacts = memoryFacts
+        snapshot.notes = notes
+        store.save(snapshot)
+    }
+
+    private func openExternalURL(_ primary: URL, fallback: URL?) {
+        UIApplication.shared.open(primary, options: [:]) { success in
+            if !success, let fallback {
+                UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+            }
+        }
+    }
+}
+
+// MARK: - Local Tool Delegate
+extension FridayViewModel: FridayLocalToolDelegate {
+    func saveMemory(key: String, value: String) async -> String {
+        let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanVal = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanVal.isEmpty else { return "Nothing to remember." }
+        if let idx = memoryFacts.firstIndex(where: { $0.key.lowercased() == cleanKey.lowercased() }) {
+            memoryFacts[idx].value = cleanVal
+            memoryFacts[idx].updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+        } else {
+            memoryFacts.insert(FridayMemoryFact(key: cleanKey.isEmpty ? "note" : cleanKey, value: cleanVal), at: 0)
+        }
+        persist()
+        return "Got it — remembered \(cleanKey): \(cleanVal)."
+    }
+
+    func searchMemory(query: String) async -> String {
+        guard !memoryFacts.isEmpty else { return "Your local memory vault is empty right now." }
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let hits = q.isEmpty ? memoryFacts : memoryFacts.filter {
+            $0.key.lowercased().contains(q) || $0.value.lowercased().contains(q)
+        }
+        guard !hits.isEmpty else { return "No saved memory matches '\(query)'." }
+        return "Saved Memory:\n" + hits.prefix(10).map { "- \($0.key): \($0.value)" }.joined(separator: "\n")
+    }
+
+    func addNote(title: String) async -> String {
+        let clean = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "Tell me what you want to note down." }
+        let resolved = RelativeDateResolver.resolve(from: clean)
+        let item = FridayNoteItem(
+            title: clean,
+            dueDateIso: resolved?.isoDate ?? "",
+            dueDateLabel: resolved?.fullLabel ?? ""
+        )
+        notes.insert(item, at: 0)
+        persist()
+        if let date = resolved {
+            return "Saved note: \"\(clean)\" — scheduled for \(date.fullLabel)."
+        }
+        return "Saved note: \"\(clean)\"."
+    }
+
+    func listNotes() async -> String {
+        let open = notes.filter { !$0.isDone }
+        guard !open.isEmpty else { return "You have no open notes right now." }
+        return "Open Notes:\n" + open.prefix(12).map { n in
+            n.dueDateLabel.isEmpty ? "- \(n.title)" : "- \(n.title) (\(n.dueDateLabel))"
+        }.joined(separator: "\n")
+    }
+
+    func deviceStatusSummary() async -> String {
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        let level = UIDevice.current.batteryLevel
+        let battery = level >= 0 ? "\(Int((level * 100).rounded()))%" : "N/A"
+        let fmt = DateFormatter()
+        fmt.dateFormat = "EEEE, MMM d, yyyy · h:mm a"
+        return "Local time: \(fmt.string(from: Date())) · Device: \(UIDevice.current.model) (iOS \(UIDevice.current.systemVersion)) · Battery: \(battery)."
+    }
+}

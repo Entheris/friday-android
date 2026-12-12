@@ -1,0 +1,100 @@
+import XCTest
+@testable import FridayCore
+
+final class FridayCoreTests: XCTestCase {
+
+    func testSafeMathEvaluator() throws {
+        XCTAssertEqual(try SafeMathEvaluator.evaluate("(5 + 2) * 5"), 35.0, accuracy: 0.0001)
+        XCTAssertEqual(try SafeMathEvaluator.evaluate("125 * 8 + 42"), 1042.0, accuracy: 0.0001)
+        XCTAssertThrowsError(try SafeMathEvaluator.evaluate("10 / (5 - 5)"))
+    }
+
+    func testLocalIntentParserHandlesNaturalMusicWeatherAndNotes() {
+        let parser = LocalIntentParser()
+
+        let song = parser.parse("Can you play me the song Mr lover man")
+        XCTAssertEqual(song?.toolName, FridayToolName.playMusic)
+        XCTAssertEqual(song?.arguments["query"], "Mr lover man")
+
+        let spotify = parser.parse("Hey FRIDAY, play Multo on Spotify please.")
+        XCTAssertEqual(spotify?.toolName, FridayToolName.playMusic)
+        XCTAssertEqual(spotify?.arguments["query"], "Multo")
+        XCTAssertEqual(spotify?.arguments["app"], "Spotify")
+
+        let weather = parser.parse("What is the weather in Bacolod right now?")
+        XCTAssertEqual(weather?.toolName, FridayToolName.getWeather)
+        XCTAssertEqual(weather?.arguments["city"], "Bacolod")
+
+        let note = parser.parse("add a note, meeting on Monday.")
+        XCTAssertEqual(note?.toolName, FridayToolName.addNote)
+        XCTAssertEqual(note?.arguments["title"], "meeting on Monday")
+
+        XCTAssertNil(parser.parse("play Valorant"))
+        XCTAssertNil(parser.parse("Explain quantum entanglement"))
+    }
+
+    func testWakeWordMatcherStripsRepeatedWakeAndExtractsOneBreath() {
+        let r1 = WakeWordMatcher.extractWakeCommand(from: "Hey Friday hey Friday")
+        XCTAssertTrue(r1.matched)
+        XCTAssertTrue(r1.command.isEmpty)
+
+        let r2 = WakeWordMatcher.extractWakeCommand(from: "Hey Friday, play Multo on Spotify")
+        XCTAssertTrue(r2.matched)
+        XCTAssertEqual(r2.command, "play Multo on Spotify")
+
+        let r3 = WakeWordMatcher.extractWakeCommand(from: "Hey friendly")
+        XCTAssertTrue(r3.matched)
+        XCTAssertTrue(r3.command.isEmpty)
+
+        let r4 = WakeWordMatcher.extractWakeCommand(from: "He is very friendly today")
+        XCTAssertFalse(r4.matched)
+    }
+
+    func testRelativeDateResolverResolvesWeekday() {
+        var comps = DateComponents()
+        comps.year = 2026
+        comps.month = 12
+        comps.day = 13 // Sunday
+        let cal = Calendar(identifier: .gregorian)
+        let sunday = cal.date(from: comps)!
+        let monday = RelativeDateResolver.resolve(from: "meeting on Monday", referenceDate: sunday, calendar: cal)
+        XCTAssertEqual(monday?.isoDate, "2026-12-14")
+    }
+
+    func testValorantLiveDetailParserExtractsActiveMapAndRounds() {
+        let sample: [String: Any] = [
+            "format": "Bo1",
+            "event": ["name": "Red Bull Home Ground 2026", "series": "Main Event: Quarterfinals"],
+            "teams": [["name": "LOUD", "score": 0], ["name": "ENVY", "score": 0]],
+            "maps": [[
+                "name": "Summit",
+                "status": "upcoming",
+                "teams": [
+                    ["name": "LOUD", "roundsCt": 0, "roundsT": 6],
+                    ["name": "ENVY", "roundsCt": 2, "roundsT": 0],
+                ],
+                "rounds": [["number": 8, "score": "6-2"]],
+            ]],
+        ]
+        let parsed = FridayLiveIntegrations.parseValorantDetailObject(sample)
+        XCTAssertNotNil(parsed)
+        XCTAssertTrue(parsed?.contains("LOUD 6 - 2 ENVY on Summit") == true)
+        XCTAssertTrue(FridayLiveIntegrations.matchesTeamFilter(searchable: "LOUD 6 - 2 ENVY on Summit", filter: "ENVY vs LOUD"))
+    }
+
+    func testKworbHtmlParserAndElevenLabsSanitizer() {
+        let html = """
+        <table id="spotifydaily"><tbody>
+        <tr><td>1</td><td>=</td><td><div><a href="../artist/1.html">Cup of Joe</a> - <a href="../track/5tlb0AxuzsMWL2GtEppXGX.html">Multo</a></div></td><td>10</td><td>1</td><td>(x1)</td><td>520,000</td></tr>
+        </tbody></table>
+        """
+        let rows = FridayLiveIntegrations.parseKworbDailyHtml(html)
+        XCTAssertEqual(rows.count, 1)
+        XCTAssertEqual(rows[0].title, "Multo")
+        XCTAssertEqual(rows[0].artist, "Cup of Joe")
+        XCTAssertEqual(rows[0].trackId, "5tlb0AxuzsMWL2GtEppXGX")
+
+        let clean = ElevenLabsClient.sanitizeForSpeech("**Hello** `world` https://example.com")
+        XCTAssertEqual(clean, "Hello world")
+    }
+}

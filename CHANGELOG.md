@@ -1,6 +1,23 @@
 # Changelog
 
-All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
+All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
+
+## [1.8.8-alpha.1] — Full iOS Support: Native SwiftUI iOS App (`.ipa`), 1-Tap iPhone Safari Web App (PWA) & Separate Repository Download Links
+
+### Native SwiftUI iOS 16+ App (`ios/FridayCore`, `ios/FridayIOS`, `.github/workflows/ios-ci.yml`)
+- **Created Clean-Room `FridayCore` Swift Package + `FridayIOS` SwiftUI App:**
+  - Ports FRIDAY's Living Neural Core HUD (5 visual theme presets, frosted structured cards, 11-bar emerald-cyan live listening dock, discreet Chat History sheet, Live Briefing, and Control Center) to native **SwiftUI (iOS 16.0+)**.
+  - Includes `LocalIntentParser`, `RelativeDateResolver`, `SafeMathEvaluator`, `WakeWordMatcher`, `FridayBrain` (BYOK Gemini `thinkingBudget=0` + function calling + guaranteed pure-text synthesis, OpenAI-compatible, Offline local mode), hardware-backed **iOS Keychain** secret vault (`KeychainSecretVault`), `ElevenLabsClient` + `AVAudioPlayer` + Apple Speech fallback, `AVAudioEngine` + `SFSpeechRecognizer` voice & foreground `"Hey FRIDAY"` wake capture with synthesized 2-note wake chime, and live Open-Meteo / VLR.gg ongoing Valorant scores & active map / Kworb Spotify Top 200 / GamerPower / Google News PH integrations.
+  - Added automated **macOS GitHub Actions CI** (`.github/workflows/ios-ci.yml` on `macos-15`) running `swift test`, generating the Xcode project via XcodeGen (`ios/project.yml`), compiling the unsigned Release iPhone app, packaging **`FRIDAY-iOS.ipa`**, and attaching it to GitHub Releases.
+  - **Honest verification note:** `FridayCore` unit tests and native `.ipa` compilation are verified on GitHub Actions `macos-15`; physical iPhone sideload testing awaits installation on an actual iOS device via SideStore / AltStore / Sideloadly / Xcode.
+
+### Instant 1-Tap iPhone Safari Web App / PWA (`web-ios/`, `.github/workflows/deploy-ios-pwa.yml`)
+- **Zero-Install Full-Screen iPhone Web App on GitHub Pages (`https://entheris.github.io/friday-android/`):**
+  - Open in iPhone Safari → Share → **Add to Home Screen** for instant full-screen FRIDAY with zero PC or sideloading required.
+  - Includes Service Worker offline shell, Canvas Living Neural Core, 5 theme presets, CORS-verified live Weather (Open-Meteo), live ongoing Valorant matches + active maps (`vlr.orlandomm.net`), free PC game drops (GamerPower), Wikipedia lookup, Spotify deep links, relative-date notes, local memory, Chat History, ElevenLabs Neural voice, and BYOK Gemini/OpenAI.
+
+### Separate Android & iOS Download Links (`README.md`, `docs/IOS_INSTALL.md`)
+- Added a prominent top-level **Downloads (Android & iOS)** table in `README.md` with separate direct links for **Android (`app-debug.apk`)**, **iOS Instant Web App (Safari PWA)**, and **iOS Native App (`FRIDAY-iOS.ipa`)**, plus a complete iOS install & sideload guide in `docs/IOS_INSTALL.md`.
 
 ## [1.8.7-alpha.1] — Real-Time Live Valorant Match Scores, Active Map Enrichment & 15s Live Refresh
 

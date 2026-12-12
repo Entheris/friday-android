@@ -1,58 +1,72 @@
-# FRIDAY — Clean-Room Android Pocket AI Assistant
+# FRIDAY — Personal Pocket AI Assistant (Android & iOS)
 
-FRIDAY is a modular, privacy-first, clean-room Android AI assistant written from scratch in **Kotlin + Jetpack Compose**, designed to run across a wide range of modern and older Android phones (**Android 8.0 / API 26** through **Android 16/17 / API 36+**) with **zero Google Play Services dependency**.
+FRIDAY is a minimalist, privacy-first, clean-room personal pocket AI assistant featuring the **Living Neural Core HUD**, **ElevenLabs Neural Voice**, **live real-time Valorant ongoing scores & maps**, **Bacolod / global live weather**, **ultra-fast Spotify launch**, **relative-date notes**, and **BYOK Gemini / OpenAI / Offline local tools** — now available across **Android** and **iOS**.
 
-## Architecture
+---
 
-| Module | Responsibility |
+## Downloads (Android & iOS)
+
+| Platform | Download / Launch Link | Requirements & Install Notes |
+| :--- | :--- | :--- |
+| **Android (`.apk`)** | **[Download FRIDAY for Android (`app-debug.apk`)](https://github.com/Entheris/friday-android/releases/latest/download/app-debug.apk)** | **Android 8.0+ (API 26+)** · Direct sideload on any Android phone · Zero Google Play Services required ([Latest CI Builds](https://github.com/Entheris/friday-android/actions/workflows/android-ci.yml)) |
+| **iOS Instant Web App (1-Tap)** | **[Launch FRIDAY for iPhone (Safari PWA)](https://entheris.github.io/friday-android/)** | **Any iPhone / iPad (Zero Install)** · Open in Safari → **Share ⬆** → **Add to Home Screen** for full-screen FRIDAY immediately |
+| **iOS Native App (`.ipa`)** | **[Download FRIDAY for iOS (`FRIDAY-iOS.ipa`)](https://github.com/Entheris/friday-android/releases/latest/download/FRIDAY-iOS.ipa)** | **iOS 16.0+ SwiftUI Native App** · Install via **SideStore / AltStore / Sideloadly / Xcode** (free Apple ID) · See **[iOS Install Guide](docs/IOS_INSTALL.md)** ([Latest macOS CI Builds](https://github.com/Entheris/friday-android/actions/workflows/ios-ci.yml)) |
+
+> All releases (including older versions) are listed on the **[GitHub Releases page](https://github.com/Entheris/friday-android/releases)**.
+
+---
+
+## Multi-Platform Architecture
+
+| Platform / Module | Responsibility |
 | :--- | :--- |
-| `:app` | Obsidian/cyan HUD UI, 5-bar audio-reactive visualizer, World Monitor dashboard, Memory Vault, Tools Hub, Settings & Diagnostics, Quick Settings Tile, Home Widget, Digital Assistant (`ACTION_ASSIST`), and Android device actions |
-| `:core-common` | Shared state models, runtime `DeviceCapabilities` feature detector, and secret-redacting `DiagnosticStore` |
-| `:core-memory` | `AndroidKeyStoreCryptoBox` (AES-256-GCM), `SecretVault`, and encrypted local SQLite `EventStore` (conversations, memory facts, notes, webhooks) |
-| `:core-tools` | `ToolRegistry`, deterministic `LocalIntentParser`, `SafeMathEvaluator`, and `SecurityPolicy` (opt-in gates, hardware capability checks, and mandatory confirmation for consequential actions) |
-| `:core-brain` | `FridayBrain` orchestrator with pluggable `GeminiReasoningEngine` (primary recommended), `OpenAiCompatibleReasoningEngine` (OpenAI / OpenRouter / Groq / local Ollama), and honest `OfflineLocalReasoningEngine` |
-| `:core-voice` | Capability-checked Android `SpeechRecognizer`, configurable female-preferred `TextToSpeech`, live amplitude stream, barge-in, and on-device acoustic `WakeWordEngine` |
-| `:feature-vision` | Lifecycle-hardened `FridayProjectionService` (`foregroundServiceType="mediaProjection"`), single-use consent `ProjectionStateMachine`, and RAM-only `VisualContextRepository` |
-| `:feature-notifications` | Opt-in `FridayNotificationListener`, `NotificationRepository`, authenticator blocklist, and automatic OTP/2FA redaction |
-| `:feature-integrations` | Opt-in clients: Weather (Open-Meteo, no key), World Monitor RSS feeds (no key), Web/Wikipedia lookup, Twitch Helix (user credentials), Valorant Esports (user endpoint), and Custom Webhook ("Do Anything") bridge |
+| **Android `:app`** | Minimalist Cyber Violet Living Neural Core HUD (5 themes), emerald-cyan 11-bar voice dock, discreet Chat History switcher, Live Briefing, Control Center, Quick Settings Tile, Home Widget, Digital Assistant (`ACTION_ASSIST`), and Android device actions |
+| **Android `:core-*` & `:feature-*`** | `DeviceCapabilities`, AES-256-GCM `AndroidKeyStoreCryptoBox`, SQLite `EventStore`, `LocalIntentParser`, `FridayBrain` (Gemini `thinkingBudget=0` + OpenAI-compatible + Offline), ElevenLabs Neural Speech + continuous on-device Google SODA `"Hey FRIDAY"` wake word + content-invariant Owner Voice Lock, `MediaProjection` vision, notification summary, and live Open-Meteo / VLR.gg / Riot / Kworb Spotify / GamerPower / PH News integrations |
+| **iOS `ios/FridayCore` (Swift Package)** | Pure-Swift cross-platform core with `LocalIntentParser`, `RelativeDateResolver`, `SafeMathEvaluator`, `WakeWordMatcher`, `FridayLiveIntegrations` (live Valorant ongoing scores + active map enrichment, Open-Meteo weather, Kworb Spotify Top 200 resolver, GamerPower free drops, Google News PH), `FridayBrain`, `ElevenLabsClient`, and XCTest suite |
+| **iOS `ios/FridayIOS` (SwiftUI App)** | Native **iOS 16+** SwiftUI app with Living Neural Core Canvas, iOS Keychain encrypted BYOK vault, `AVAudioEngine` + `SFSpeechRecognizer` voice & foreground `"Hey FRIDAY"` wake capture, synthesized 2-note wake chime, `AVAudioPlayer` ElevenLabs neural playback, Chat History, Live Briefing, and Control Center (`project.yml` via XcodeGen) |
+| **iOS Instant Web App (`web-ios/`)** | Zero-install full-screen iPhone Safari PWA hosted on GitHub Pages with offline Service Worker shell, Canvas Living Neural Core, 5 themes, CORS-verified live Weather / Valorant / GamerPower / Wikipedia tools, Spotify links, ElevenLabs neural voice, and BYOK Gemini/OpenAI |
 
-## Android Compatibility & Graceful Fallbacks
+---
 
-- **Minimum Android Version:** **Android 8.0 Oreo (API 26)**
-- **Compile / Target SDK:** **Android 16 (API 36)** (forward-compatible with Android 17 / API 37 resizable layouts and strict RemoteViews limits)
-- **No manufacturer or Google-only lock-in:**
-  - All hardware features (`microphone`, `camera`, `camera.flash`, `telephony`) are declared `android:required="false"` and checked dynamically via `DeviceCapabilitiesProbe`.
-  - If a phone lacks a system `SpeechRecognizer` (e.g., de-Googled / AOSP / Huawei ROMs), typing and all local/AI tools continue working with a clear UI status message.
-  - If a phone lacks a `TextToSpeech` engine, FRIDAY operates cleanly in captions-only mode.
-  - Android 13+ (`POST_NOTIFICATIONS`) and Android 14+ (`MediaProjection` single-use consent & mandatory `MediaProjection.Callback`) are handled automatically via API-level guards.
+## Compatibility & Graceful Fallbacks
+
+- **Android:** Minimum **Android 8.0 Oreo (API 26)**, Compile/Target **Android 16 (API 36)**, tested on real **Samsung Galaxy S24 (`SM-S921B`, Android 17 / API 37)**. All hardware capabilities (`microphone`, `camera`, `camera.flash`, `telephony`) are dynamically checked with graceful fallbacks.
+- **iOS:** Native `.ipa` targets **iOS 16.0+** (built & unit-tested via Xcode on GitHub Actions `macos-15`). The Safari Web App works immediately on any modern iPhone/iPad without sideloading. See **[docs/IOS_INSTALL.md](docs/IOS_INSTALL.md)** for full iOS setup & feature parity notes.
 
 ## Privacy & Security
 
-- **No embedded API keys:** API keys and OAuth tokens are never compiled into the APK. Enter your own keys in **Settings → AI Provider / Integrations**, where they are encrypted via **Android Keystore AES-256-GCM**.
-- **Opt-in external networks:** Weather, World Monitor RSS, Web Research, Twitch, Valorant, Notifications, and Custom Webhooks default to **OFF** until enabled.
-- **Point-of-use permissions:** Microphone, Camera, Notification Access, and Screen Capture consent are requested only when you tap or enable that feature.
-- **RAM-only visual context:** Screen captures and camera snapshots stay in RAM only and are never saved to disk automatically.
-- **Explicit confirmation gates:** Consequential tools (SMS/call/email drafts, full memory wipe, custom webhooks) require explicit approval in a confirmation modal before executing.
+- **Zero embedded API keys:** API keys and OAuth tokens are never committed to this repository or bundled into APKs/IPAs/PWA files. Enter your own keys in **Settings / Control Center**, where they are encrypted on-device (**Android Keystore AES-256-GCM** on Android, **iOS Keychain** on iOS Native, or local browser storage on iOS PWA).
+- **Point-of-use permissions:** Microphone, Speech Recognition, Camera, Notification Access, and Screen Capture are requested only when you tap or enable that feature.
+- **Explicit confirmation gates:** Consequential Android actions (SMS/call/email drafts, memory wipe, custom webhooks) require explicit confirmation before executing.
+
+---
 
 ## Building Locally
 
-### Prerequisites
-- JDK 17 (`JAVA_HOME` pointing to JDK 17)
-- Android SDK with `platforms;android-36` and `build-tools;36.0.0`
-
-### Commands
+### Android (JDK 17 + Android SDK 36)
 ```bash
-# Run unit tests across all modules
+# Run unit tests across all Android modules
 ./gradlew test testDebugUnitTest
 
-# Build debug APK
+# Build debug APK (output: app/build/outputs/apk/debug/app-debug.apk)
 ./gradlew :app:assembleDebug
 ```
-The compiled debug APK is output to:
-`app/build/outputs/apk/debug/app-debug.apk`
 
-## CI / GitHub Actions APK Builds
-Every push to `main` runs `.github/workflows/android-ci.yml`, executing all unit tests and uploading `friday-debug-apk` as a downloadable workflow artifact. Pushing a `v*` tag automatically publishes a GitHub Release with `app-debug.apk`.
+### iOS (macOS + Xcode 16 + XcodeGen)
+```bash
+# Run FridayCore Swift unit tests
+cd ios/FridayCore && swift test
 
-## Real-Device Testing
-See [docs/DEVICE_TESTING.md](docs/DEVICE_TESTING.md) for the real-phone verification checklist, `MediaProjection` screen-sharing test protocol, OEM battery notes, and `adb logcat` capture commands.
+# Generate Xcode project & open in Xcode
+cd .. && brew install xcodegen && xcodegen generate && open FridayIOS.xcodeproj
+```
+
+## CI / Automated Builds
+- **Android CI** (`.github/workflows/android-ci.yml`): Runs all Kotlin/JUnit unit tests, builds `app-debug.apk`, uploads the `friday-debug-apk` artifact, and attaches `app-debug.apk` to `v*` GitHub Releases.
+- **iOS CI** (`.github/workflows/ios-ci.yml`): Runs `swift test` on `macos-15`, compiles the unsigned native SwiftUI iOS app, packages `FRIDAY-iOS.ipa`, uploads `friday-ios-ipa`, and attaches `FRIDAY-iOS.ipa` to `v*` GitHub Releases.
+- **iOS Web App Deploy** (`.github/workflows/deploy-ios-pwa.yml`): Automatically deploys `web-ios/` to GitHub Pages at `https://entheris.github.io/friday-android/`.
+
+## Device Testing & Documentation
+- Android real-phone verification & OEM notes: **[docs/DEVICE_TESTING.md](docs/DEVICE_TESTING.md)**
+- iPhone Safari Web App & `.ipa` sideload instructions: **[docs/IOS_INSTALL.md](docs/IOS_INSTALL.md)**
+- Full version history & verified benchmarks: **[CHANGELOG.md](CHANGELOG.md)**
