@@ -217,6 +217,8 @@ class IntegrationsClientsTest {
         val unconfigured = ValorantEsportsClient(
             endpointUrlProvider = { "" },
             apiKeyProvider = { null },
+            publicLiveFallbackUrl = "",
+            liveMatchDetailBaseUrl = "",
             publicUpcomingFallbackUrl = "",
             publicResultsFallbackUrl = "",
             gameVersionUrl = "",
@@ -267,6 +269,8 @@ class IntegrationsClientsTest {
             val client = ValorantEsportsClient(
                 endpointUrlProvider = { server.url("/valorant/v1/esports/schedule").toString() },
                 apiKeyProvider = { "HDEV-test-key" },
+                publicLiveFallbackUrl = "",
+                liveMatchDetailBaseUrl = "",
                 publicUpcomingFallbackUrl = server.url("/vlr/upcoming").toString(),
                 publicResultsFallbackUrl = server.url("/vlr/results").toString(),
                 gameVersionUrl = "",
@@ -305,6 +309,8 @@ class IntegrationsClientsTest {
             val client = ValorantEsportsClient(
                 endpointUrlProvider = { "" },
                 apiKeyProvider = { null },
+                publicLiveFallbackUrl = "",
+                liveMatchDetailBaseUrl = "",
                 publicUpcomingFallbackUrl = server.url("/upcoming").toString(),
                 publicResultsFallbackUrl = "",
                 gameVersionUrl = server.url("/version").toString(),
@@ -464,6 +470,8 @@ class IntegrationsClientsTest {
             val client = ValorantEsportsClient(
                 endpointUrlProvider = { "" },
                 apiKeyProvider = { null },
+                publicLiveFallbackUrl = "",
+                liveMatchDetailBaseUrl = "",
                 publicUpcomingFallbackUrl = server.url("/upcoming").toString(),
                 publicResultsFallbackUrl = "",
                 gameVersionUrl = server.url("/version").toString(),
@@ -652,6 +660,91 @@ class IntegrationsClientsTest {
             val cachedHit = client.resolveSpotifyTrack("Mr Lover Man")
             assertEquals("60GNcfTVPbKYpdgyYDqUPq", cachedHit?.trackId)
             assertEquals(1, ddgHits)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun `valorant client fetches real-time live scores, enriches active map name, and matches reversed team filters`() = runTest {
+        val liveScoreJson = """
+            {
+              "data": {
+                "status": 200,
+                "segments": [{
+                  "team1": "LOUD",
+                  "team2": "ENVY",
+                  "score1": "0",
+                  "score2": "0",
+                  "team1_round_ct": "N/A",
+                  "team1_round_t": "6",
+                  "team2_round_ct": "2",
+                  "team2_round_t": "N/A",
+                  "current_map": "Unknown",
+                  "time_until_match": "LIVE",
+                  "match_event": "Red Bull Home Ground 2026",
+                  "match_series": "Main Event: Quarterfinals",
+                  "match_id": "799375"
+                }]
+              }
+            }
+        """.trimIndent()
+        val matchDetailJson = """
+            {
+              "status": "OK",
+              "data": {
+                "id": "799375",
+                "status": "live",
+                "format": "Bo1",
+                "event": { "name": "Red Bull Home Ground 2026", "series": "Main Event: Quarterfinals" },
+                "teams": [
+                  { "name": "LOUD", "score": 0 },
+                  { "name": "ENVY", "score": 0 }
+                ],
+                "maps": [{
+                  "name": "Summit",
+                  "status": "upcoming",
+                  "teams": [
+                    { "name": "LOUD", "score": null, "roundsCt": 0, "roundsT": 6 },
+                    { "name": "ENVY", "score": null, "roundsCt": 2, "roundsT": 0 }
+                  ],
+                  "rounds": [{ "number": 8, "score": "6-2", "winner": "ENVY" }]
+                }]
+              }
+            }
+        """.trimIndent()
+
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.contains("/match?q=live_score") -> MockResponse().setResponseCode(200).setBody(liveScoreJson)
+                    p.endsWith("/api/v1/matches/799375") -> MockResponse().setResponseCode(200).setBody(matchDetailJson)
+                    else -> MockResponse().setResponseCode(200).setBody("""{"data":{"segments":[]}}""")
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = ValorantEsportsClient(
+                endpointUrlProvider = { "" },
+                apiKeyProvider = { null },
+                publicLiveFallbackUrl = server.url("/match?q=live_score").toString(),
+                liveMatchDetailBaseUrl = server.url("/api/v1/matches").toString(),
+                publicUpcomingFallbackUrl = server.url("/upcoming").toString(),
+                publicResultsFallbackUrl = server.url("/results").toString(),
+                gameVersionUrl = "",
+                vlrNewsRssUrl = "",
+            )
+
+            // Must match reversed matchup filter "ENVY vs LOUD", report LIVE NOW first, exact map Summit, and 6 - 2 score!
+            val res = client.fetchMatches(teamFilter = "ENVY vs LOUD", focus = "matches", forceRefresh = true)
+            assertTrue("Expected live match success: ${res.exceptionOrNull()}", res.isSuccess)
+            val text = res.getOrThrow()
+            assertTrue("Expected LIVE NOW header: $text", text.startsWith("LIVE NOW"))
+            assertTrue("Expected LOUD 6 - 2 ENVY on Summit: $text", text.contains("LOUD 6 - 2 ENVY on Summit"))
+            assertTrue("Expected Red Bull Home Ground 2026: $text", text.contains("Red Bull Home Ground 2026"))
         } finally {
             server.shutdown()
         }

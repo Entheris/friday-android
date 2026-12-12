@@ -802,7 +802,7 @@ class VoiceController(
         pcm16k = pcm16k,
         timeoutMs = timeoutMs,
         allowSystemFallback = true,
-    ).map { hyps -> hyps.firstOrNull().orEmpty() }
+    ).map { hyps -> normalizeDomainTranscript(hyps.firstOrNull().orEmpty()) }
 
     /**
      * Returns up to 5 N-best on-device ASR hypotheses for wake-word matching and spoken commands.
@@ -1042,6 +1042,16 @@ class VoiceController(
 
     companion object {
         private val CODE_BLOCK_REGEX = Regex("""```[\s\S]*?```""")
+        private val VALORANT_ASR_SLIP_REGEX = Regex(
+            """(?i)\b(?:evaluate|valor\s+and|valerie|valiant|ballerina)\b(?=\s+(?:match|matches|game|games|esports|vct|patch|update|updates|score|scores|tournament|roster|news|stream|streams)\b)""",
+        )
+
+        /**
+         * Repairs narrow, unambiguous on-device ASR slips in gaming domain contexts
+         * (e.g. "Are there any evaluate matches today" -> "Are there any Valorant matches today").
+         */
+        internal fun normalizeDomainTranscript(raw: String): String =
+            VALORANT_ASR_SLIP_REGEX.replace(raw.trim(), "Valorant")
         private val MARKDOWN_CHARS_REGEX = Regex("""[*_`#>\[\]]""")
         private val URL_REGEX = Regex("""https?://\S+""")
         private val WHITESPACE_REGEX = Regex("""\s+""")

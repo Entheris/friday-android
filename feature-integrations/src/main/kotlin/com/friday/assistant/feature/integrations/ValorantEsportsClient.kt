@@ -41,20 +41,24 @@ data class ValorantLiveSnapshot(
  * Zero-config Valorant Updates & Esports adapter.
  * Combines:
  * 1) User-configured esports endpoint (HenrikDev / PandaScore) when set and authorized
- * 2) Live Valorant game patch/version metadata via valorant-api.com (no key required)
- * 3) Live Valorant news, patch updates, and roster moves via VLR.gg RSS (no key required)
- * 4) Live/upcoming/recent VCT esports matches via vlrggapi (no key required)
+ * 2) Real-time LIVE ongoing matches with exact active map name & live round-by-round scores
+ *    (vlrggapi `live_score` + vlr.orlandomm.net live match detail & backup feed, 15s live TTL)
+ * 3) Live Valorant game patch/version metadata via valorant-api.com (no key required)
+ * 4) Live Valorant news, patch updates, and roster moves via VLR.gg RSS (no key required)
+ * 5) Upcoming & recent VCT esports matches via vlrggapi (no key required)
  */
 class ValorantEsportsClient(
     private val endpointUrlProvider: () -> String,
     private val apiKeyProvider: () -> String?,
+    private val publicLiveFallbackUrl: String = DEFAULT_PUBLIC_LIVE_URL,
+    private val liveMatchDetailBaseUrl: String = DEFAULT_LIVE_DETAIL_BASE_URL,
     private val publicUpcomingFallbackUrl: String = DEFAULT_PUBLIC_UPCOMING_URL,
     private val publicResultsFallbackUrl: String = DEFAULT_PUBLIC_RESULTS_URL,
     private val gameVersionUrl: String = DEFAULT_GAME_VERSION_URL,
     private val vlrNewsRssUrl: String = DEFAULT_VLR_NEWS_RSS_URL,
     private val httpClient: OkHttpClient = defaultIntegrationHttpClient().newBuilder()
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(9, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
         .build(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -70,7 +74,7 @@ class ValorantEsportsClient(
 
     suspend fun fetchLiveSnapshot(forceRefresh: Boolean = false): Result<ValorantLiveSnapshot> = withContext(Dispatchers.IO) {
         val existing = lastSnapshot
-        if (!forceRefresh && existing != null && (System.currentTimeMillis() - existing.fetchedAtMs) < CACHE_TTL_MS) {
+        if (!forceRefresh && existing != null && (System.currentTimeMillis() - existing.fetchedAtMs) < SNAPSHOT_CACHE_TTL_MS) {
             return@withContext Result.success(existing)
         }
         coroutineScope {
@@ -79,6 +83,13 @@ class ValorantEsportsClient(
             }
             val newsDeferred = async {
                 if (vlrNewsRssUrl.isNotBlank()) runCatching { fetchVlrNewsItems("") }.getOrDefault(emptyList()) else emptyList()
+            }
+            val liveDeferred = async {
+                if (publicLiveFallbackUrl.isNotBlank() || liveMatchDetailBaseUrl.isNotBlank()) {
+                    runCatching { fetchLiveOngoingMatches("") }.getOrNull()
+                } else {
+                    null
+                }
             }
             val upcomingDeferred = async {
                 if (publicUpcomingFallbackUrl.isNotBlank()) fetchSingleEndpoint(publicUpcomingFallbackUrl, "", "").getOrNull() else null
@@ -89,6 +100,22 @@ class ValorantEsportsClient(
 
             val vInfo = versionDeferred.await()
             val newsItems = newsDeferred.await()
+            val liveItems = liveDeferred.await()
+                ?.lineSequence()
+                ?.map { it.trim().removePrefix("- ").trim() }
+                ?.filter { it.isNotBlank() }
+                ?.take(3)
+                ?.map { line ->
+                    ValorantNewsItem(
+                        title = line,
+                        publishedAtMs = System.currentTimeMillis(),
+                        source = "VLR LIVE",
+                        isMatch = true,
+                    )
+                }
+                ?.toList()
+                .orEmpty()
+
             val matchItems = buildList {
                 listOfNotNull(upcomingDeferred.await(), resultsDeferred.await())
                     .filter { !it.contains("no Valorant matches", ignoreCase = true) }
@@ -102,14 +129,14 @@ class ValorantEsportsClient(
                                     ValorantNewsItem(
                                         title = line,
                                         publishedAtMs = System.currentTimeMillis(),
-                                        source = "VCT Live",
+                                        source = "VCT Schedule",
                                         isMatch = true,
                                     ),
                                 )
                             }
                     }
             }
-            val combinedItems = (newsItems.sortedByDescending { it.publishedAtMs }.take(4) + matchItems).take(6)
+            val combinedItems = (liveItems + newsItems.sortedByDescending { it.publishedAtMs }.take(4) + matchItems).take(7)
             if (vInfo == null && combinedItems.isEmpty()) {
                 return@coroutineScope Result.failure(IllegalStateException("Could not load live Valorant snapshot."))
             }
@@ -130,12 +157,13 @@ class ValorantEsportsClient(
         val rawUrl = endpointUrlProvider().trim()
         val apiKey = apiKeyProvider()?.trim().orEmpty()
         val cleanFocus = focus.trim().lowercase()
+        val includeUpdates = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("update") || cleanFocus.contains("patch") || cleanFocus.contains("news")
+        val includeMatches = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("match") || cleanFocus.contains("esport") || cleanFocus.contains("vct") || cleanFocus.contains("live") || cleanFocus.contains("score") || teamFilter.isNotBlank()
+        val ttl = if (includeMatches) LIVE_MATCH_CACHE_TTL_MS else CACHE_TTL_MS
         val cacheKey = "${rawUrl}|${teamFilter.trim().lowercase()}|$cleanFocus"
-        if (!forceRefresh && lastCacheValue != null && lastCacheKey == cacheKey && (System.currentTimeMillis() - lastCacheAtMs) < CACHE_TTL_MS) {
+        if (!forceRefresh && lastCacheValue != null && lastCacheKey == cacheKey && (System.currentTimeMillis() - lastCacheAtMs) < ttl) {
             return@withContext Result.success(lastCacheValue!!)
         }
-        val includeUpdates = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("update") || cleanFocus.contains("patch") || cleanFocus.contains("news")
-        val includeMatches = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("match") || cleanFocus.contains("esport") || cleanFocus.contains("vct") || teamFilter.isNotBlank()
 
         // 1. Try user's custom endpoint first if configured (e.g. HenrikDev with API key)
         if (rawUrl.isNotEmpty() && includeMatches) {
@@ -147,15 +175,15 @@ class ValorantEsportsClient(
             if (customResult.isSuccess && !includeUpdates) {
                 return@withContext customResult
             }
-            if (customResult.isSuccess && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank()) {
+            if (customResult.isSuccess && publicLiveFallbackUrl.isBlank() && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank()) {
                 return@withContext customResult
             }
-            if (customResult.isFailure && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
+            if (customResult.isFailure && publicLiveFallbackUrl.isBlank() && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
                 return@withContext customResult
             }
         }
 
-        if (publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
+        if (publicLiveFallbackUrl.isBlank() && liveMatchDetailBaseUrl.isBlank() && publicUpcomingFallbackUrl.isBlank() && vlrNewsRssUrl.isBlank() && gameVersionUrl.isBlank()) {
             return@withContext Result.failure(
                 IllegalStateException(
                     "Valorant esports feed URL is not configured yet. Add your esports API endpoint in Settings -> Voice & AI.",
@@ -164,6 +192,13 @@ class ValorantEsportsClient(
         }
 
         coroutineScope {
+            val liveDeferred = async {
+                if (includeMatches && (publicLiveFallbackUrl.isNotBlank() || liveMatchDetailBaseUrl.isNotBlank())) {
+                    runCatching { fetchLiveOngoingMatches(teamFilter) }.getOrNull()
+                } else {
+                    null
+                }
+            }
             val versionDeferred = async {
                 if (includeUpdates && gameVersionUrl.isNotBlank()) runCatching { fetchLiveGameVersion() }.getOrNull() else null
             }
@@ -178,14 +213,18 @@ class ValorantEsportsClient(
             }
 
             val sections = mutableListOf<String>()
-            versionDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add(it) }
-            newsDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add("Latest Valorant News & Updates (VLR.gg):\n$it") }
+            // Always put ongoing LIVE matches at the very top so FRIDAY reports real-time scores FIRST!
+            liveDeferred.await()?.takeIf { it.isNotBlank() }?.let {
+                sections.add("LIVE NOW — Ongoing Valorant Matches (real-time round scores):\n$it")
+            }
             upcomingDeferred.await()?.takeIf { !it.contains("no Valorant matches", ignoreCase = true) }?.let {
                 sections.add("Upcoming Valorant Matches:\n$it")
             }
             resultsDeferred.await()?.takeIf { !it.contains("no Valorant matches", ignoreCase = true) }?.let {
                 sections.add("Recent Valorant Results:\n$it")
             }
+            versionDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add(it) }
+            newsDeferred.await()?.takeIf { it.isNotBlank() }?.let { sections.add("Latest Valorant News & Updates (VLR.gg):\n$it") }
 
             if (sections.isEmpty()) {
                 Result.failure(
@@ -205,6 +244,258 @@ class ValorantEsportsClient(
                 Result.success(combined)
             }
         }
+    }
+
+    /**
+     * Fetches real-time ongoing Valorant matches from vlrggapi `live_score` (primary) with automatic
+     * map-name + live round-by-round enrichment via `vlr.orlandomm.net/api/v1/matches/<id>` and full backup
+     * discovery via `?status=live` if `vlrggapi` hiccups.
+     */
+    private suspend fun fetchLiveOngoingMatches(teamFilter: String): String = coroutineScope {
+        val rawSegments = mutableListOf<JsonObject>()
+
+        // Source A: vlrggapi `live_score`
+        if (publicLiveFallbackUrl.isNotBlank()) {
+            runCatching {
+                val req = Request.Builder()
+                    .url(publicLiveFallbackUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "FRIDAY-Android-Assistant/1.8")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val parsed = json.parseToJsonElement(resp.body?.string().orEmpty())
+                        extractMatchArray(parsed).mapNotNull { it as? JsonObject }.forEach { rawSegments.add(it) }
+                    }
+                }
+            }
+        }
+
+        // Source B backup if Source A returned empty/errored: vlr.orlandomm.net `?status=live`
+        if (rawSegments.isEmpty() && liveMatchDetailBaseUrl.isNotBlank()) {
+            runCatching {
+                val backupUrl = "${liveMatchDetailBaseUrl.trimEnd('/')}?status=live"
+                val req = Request.Builder()
+                    .url(backupUrl)
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "FRIDAY-Android-Assistant/1.8")
+                    .get()
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val parsed = json.parseToJsonElement(resp.body?.string().orEmpty())
+                        extractMatchArray(parsed)
+                            .mapNotNull { it as? JsonObject }
+                            .filter { obj ->
+                                val st = obj["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                                st.equals("LIVE", ignoreCase = true)
+                            }
+                            .forEach { rawSegments.add(it) }
+                    }
+                }
+            }
+        }
+
+        if (rawSegments.isEmpty()) return@coroutineScope ""
+
+        val filtered = rawSegments.filter { obj ->
+            matchesTeamFilter(extractSearchableMatchText(obj), teamFilter)
+        }.ifEmpty {
+            if (teamFilter.isBlank()) rawSegments else emptyList()
+        }.take(4)
+
+        if (filtered.isEmpty()) return@coroutineScope ""
+
+        // Enrich live matches in parallel with exact active map name, format (Bo1/Bo3), and live round-by-round score!
+        val enrichedLines = filtered.map { seg ->
+            async {
+                val matchId = seg["match_id"]?.jsonPrimitive?.contentOrNull
+                    ?: seg["id"]?.jsonPrimitive?.contentOrNull
+                    ?: ""
+                val detailed = if (matchId.isNotBlank() && liveMatchDetailBaseUrl.isNotBlank()) {
+                    runCatching { fetchLiveMatchDetail(matchId) }.getOrNull()
+                } else {
+                    null
+                }
+                detailed ?: summarizeLiveSegmentFallback(seg)
+            }
+        }.mapNotNull { it.await()?.takeIf { s -> s.isNotBlank() } }
+
+        if (enrichedLines.isEmpty()) "" else enrichedLines.joinToString("\n") { "- $it" }
+    }
+
+    private fun fetchLiveMatchDetail(matchId: String): String? {
+        val url = "${liveMatchDetailBaseUrl.trimEnd('/')}/$matchId"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.8")
+            .get()
+            .build()
+        return httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            val root = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject
+            val data = root["data"]?.jsonObject ?: return null
+            parseLiveMatchDetailJson(data)
+        }
+    }
+
+    internal fun parseLiveMatchDetailJson(data: JsonObject): String? {
+        val teams = data["teams"]?.jsonArray ?: return null
+        if (teams.size < 2) return null
+        val t1Obj = teams[0].jsonObject
+        val t2Obj = teams[1].jsonObject
+        val t1 = t1Obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "TBD" }
+        val t2 = t2Obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "TBD" }
+        val series1 = t1Obj["score"]?.jsonPrimitive?.intOrNull ?: t1Obj["score"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val series2 = t2Obj["score"]?.jsonPrimitive?.intOrNull ?: t2Obj["score"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+
+        val eventObj = data["event"]?.jsonObject
+        val eventName = eventObj?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val seriesStage = eventObj?.get("series")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val format = data["format"]?.jsonPrimitive?.contentOrNull.orEmpty()
+
+        val maps = data["maps"]?.jsonArray.orEmpty().mapNotNull { it as? JsonObject }
+        // Active live map: prefer a map with round activity that isn't finished, otherwise the last map with rounds or first map
+        val activeMap = maps.firstOrNull { m ->
+            val st = m["status"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val hasRounds = m["rounds"]?.jsonArray?.isNotEmpty() == true || sumMapRounds(m) > 0
+            hasRounds && !st.equals("completed", ignoreCase = true) && !st.equals("finished", ignoreCase = true)
+        } ?: maps.lastOrNull { m ->
+            m["rounds"]?.jsonArray?.isNotEmpty() == true || sumMapRounds(m) > 0
+        } ?: maps.firstOrNull()
+
+        val mapName = activeMap?.get("name")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("TBD", ignoreCase = true) && !it.equals("Unknown", ignoreCase = true) }
+            .orEmpty()
+
+        // Extract exact live round score for t1 vs t2 on activeMap
+        var r1: Int? = null
+        var r2: Int? = null
+        var sideDetail = ""
+        val mapTeams = activeMap?.get("teams")?.jsonArray
+        if (mapTeams != null && mapTeams.size >= 2) {
+            val mt1 = mapTeams[0].jsonObject
+            val mt2 = mapTeams[1].jsonObject
+            val ct1 = mt1["roundsCt"]?.jsonPrimitive?.intOrNull ?: 0
+            val tt1 = mt1["roundsT"]?.jsonPrimitive?.intOrNull ?: 0
+            val ct2 = mt2["roundsCt"]?.jsonPrimitive?.intOrNull ?: 0
+            val tt2 = mt2["roundsT"]?.jsonPrimitive?.intOrNull ?: 0
+            val explicit1 = mt1["score"]?.jsonPrimitive?.intOrNull
+            val explicit2 = mt2["score"]?.jsonPrimitive?.intOrNull
+            r1 = explicit1 ?: (ct1 + tt1).takeIf { it > 0 || (ct2 + tt2) > 0 }
+            r2 = explicit2 ?: (ct2 + tt2).takeIf { it > 0 || (ct1 + tt1) > 0 }
+            if (r1 != null && r2 != null) {
+                val side1 = when {
+                    tt1 > 0 && ct1 == 0 -> "Attack"
+                    ct1 > 0 && tt1 == 0 -> "Defense"
+                    else -> ""
+                }
+                val side2 = when {
+                    tt2 > 0 && ct2 == 0 -> "Attack"
+                    ct2 > 0 && tt2 == 0 -> "Defense"
+                    else -> ""
+                }
+                if (side1.isNotBlank() && side2.isNotBlank()) {
+                    sideDetail = "$t1 $side1 / $t2 $side2"
+                }
+            }
+        }
+        // Cross-check against latest round entry if map team totals were null
+        val latestRound = activeMap?.get("rounds")?.jsonArray?.lastOrNull()?.jsonObject
+        val latestRoundScore = latestRound?.get("score")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val scoreLine = when {
+            r1 != null && r2 != null -> "$t1 $r1 - $r2 $t2"
+            latestRoundScore.isNotBlank() -> "$t1 vs $t2 ($latestRoundScore)"
+            series1 != null && series2 != null -> "$t1 $series1 - $series2 $t2"
+            else -> "$t1 vs $t2"
+        }
+
+        val mapPart = if (mapName.isNotBlank()) "on $mapName" else ""
+        val seriesPart = if (series1 != null && series2 != null && !format.equals("Bo1", ignoreCase = true) && (series1 > 0 || series2 > 0)) {
+            "Series $series1-$series2"
+        } else {
+            ""
+        }
+        val eventPart = listOf(eventName, seriesStage, format).filter { it.isNotBlank() }.joinToString(" — ")
+        return listOf("LIVE: $scoreLine $mapPart".trim(), seriesPart, sideDetail, eventPart)
+            .filter { it.isNotBlank() }
+            .joinToString(" | ")
+    }
+
+    private fun sumMapRounds(mapObj: JsonObject): Int {
+        val mts = mapObj["teams"]?.jsonArray ?: return 0
+        var total = 0
+        for (el in mts) {
+            val o = el as? JsonObject ?: continue
+            total += (o["roundsCt"]?.jsonPrimitive?.intOrNull ?: 0) + (o["roundsT"]?.jsonPrimitive?.intOrNull ?: 0)
+        }
+        return total
+    }
+
+    private fun summarizeLiveSegmentFallback(obj: JsonObject): String {
+        val teamsArr = obj["teams"]?.jsonArray
+        val team1 = obj["team1"]?.jsonPrimitive?.contentOrNull
+            ?: teamsArr?.getOrNull(0)?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
+            ?: "TBD"
+        val team2 = obj["team2"]?.jsonPrimitive?.contentOrNull
+            ?: teamsArr?.getOrNull(1)?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
+            ?: "TBD"
+
+        val ct1 = obj["team1_round_ct"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val t1 = obj["team1_round_t"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val ct2 = obj["team2_round_ct"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val t2 = obj["team2_round_t"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val r1 = if (ct1 != null || t1 != null) (ct1 ?: 0) + (t1 ?: 0) else teamsArr?.getOrNull(0)?.jsonObject?.get("score")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val r2 = if (ct2 != null || t2 != null) (ct2 ?: 0) + (t2 ?: 0) else teamsArr?.getOrNull(1)?.jsonObject?.get("score")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+
+        val s1 = obj["score1"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val s2 = obj["score2"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+        val currentMap = obj["current_map"]?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) }
+            .orEmpty()
+        val event = obj["match_event"]?.jsonPrimitive?.contentOrNull
+            ?: obj["tournament"]?.jsonPrimitive?.contentOrNull
+            ?: ""
+        val series = obj["match_series"]?.jsonPrimitive?.contentOrNull
+            ?: obj["event"]?.jsonPrimitive?.contentOrNull
+            ?: ""
+
+        val scorePart = when {
+            r1 != null && r2 != null -> "$team1 $r1 - $r2 $team2"
+            s1 != null && s2 != null -> "$team1 $s1 - $s2 $team2"
+            else -> "$team1 vs $team2"
+        }
+        val mapPart = if (currentMap.isNotBlank()) "on $currentMap" else ""
+        val seriesPart = if (s1 != null && s2 != null && (s1 > 0 || s2 > 0) && (r1 != null || r2 != null)) "Series $s1-$s2" else ""
+        val eventPart = listOf(event, series).filter { it.isNotBlank() }.joinToString(" — ")
+        return listOf("LIVE: $scorePart $mapPart".trim(), seriesPart, eventPart)
+            .filter { it.isNotBlank() }
+            .joinToString(" | ")
+    }
+
+    private fun extractSearchableMatchText(obj: JsonObject): String = buildString {
+        append(obj["team1"]?.jsonPrimitive?.contentOrNull.orEmpty()).append(' ')
+        append(obj["team2"]?.jsonPrimitive?.contentOrNull.orEmpty()).append(' ')
+        obj["teams"]?.jsonArray?.forEach { el ->
+            append((el as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()).append(' ')
+        }
+        append(obj["match_event"]?.jsonPrimitive?.contentOrNull.orEmpty()).append(' ')
+        append(obj["tournament"]?.jsonPrimitive?.contentOrNull.orEmpty()).append(' ')
+        append(obj["match_series"]?.jsonPrimitive?.contentOrNull.orEmpty())
+    }
+
+    private fun matchesTeamFilter(searchableText: String, teamFilter: String): Boolean {
+        val raw = teamFilter.trim().lowercase()
+        if (raw.isEmpty()) return true
+        val lower = searchableText.lowercase()
+        if (lower.contains(raw)) return true
+        // Support matchup queries like "ENVY vs LOUD" or "Paper Rex, Sentinels"
+        val tokens = raw.split(Regex("""\s+(?:vs\.?|v\.?|and)\s+|[,/]"""))
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+        return tokens.isNotEmpty() && tokens.any { lower.contains(it) }
     }
 
     private fun fetchLiveGameVersionInfo(): Triple<String, String, String>? {
@@ -323,11 +614,10 @@ class ValorantEsportsClient(
             if (matchArray.isEmpty()) {
                 return@use "Endpoint responded cleanly, but no Valorant matches were listed."
             }
-            val filter = teamFilter.trim().lowercase()
             val lines = matchArray.mapNotNull { el ->
                 val obj = el as? JsonObject ?: return@mapNotNull null
                 val summary = summarizeMatchObject(obj)
-                if (filter.isEmpty() || summary.lowercase().contains(filter)) summary else null
+                if (matchesTeamFilter(summary, teamFilter)) summary else null
             }.take(6)
 
             if (lines.isEmpty()) {
@@ -395,7 +685,11 @@ class ValorantEsportsClient(
     }
 
     companion object {
+        private const val LIVE_MATCH_CACHE_TTL_MS = 15_000L
+        private const val SNAPSHOT_CACHE_TTL_MS = 30_000L
         private const val CACHE_TTL_MS = 120_000L
+        const val DEFAULT_PUBLIC_LIVE_URL = "https://vlrggapi.vercel.app/match?q=live_score"
+        const val DEFAULT_LIVE_DETAIL_BASE_URL = "https://vlr.orlandomm.net/api/v1/matches"
         const val DEFAULT_PUBLIC_UPCOMING_URL = "https://vlrggapi.vercel.app/match?q=upcoming"
         const val DEFAULT_PUBLIC_RESULTS_URL = "https://vlrggapi.vercel.app/match?q=results"
         const val DEFAULT_GAME_VERSION_URL = "https://valorant-api.com/v1/version"

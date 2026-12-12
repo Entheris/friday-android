@@ -674,13 +674,13 @@ class FridayAppContainer(context: Context) {
             ToolSpec(
                 name = ToolNames.VALORANT_ESPORTS,
                 displayName = "Valorant Updates & Esports",
-                description = "Fetch live Valorant patch/game version, VLR.gg news & roster updates, and live/upcoming/recent VCT esports matches (zero API key required).",
+                description = "Fetch real-time LIVE ongoing Valorant match scores (exact active map & round score), upcoming/recent VCT & tournament matches, live Valorant patch/game version, and VLR.gg news (zero API key required).",
                 category = "Integrations",
                 riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
                 optInKey = OptInKeys.VALORANT,
                 parameters = listOf(
-                    ToolParameter("team", "string", "Optional team or topic filter, e.g. Paper Rex, Sentinels, patch"),
-                    ToolParameter("focus", "string", "Optional focus: all, updates, or matches"),
+                    ToolParameter("team", "string", "Optional team or matchup filter, e.g. ENVY vs LOUD, Paper Rex, Sentinels"),
+                    ToolParameter("focus", "string", "Optional focus: all, live, matches, or updates"),
                 ),
             ),
         ) { args ->

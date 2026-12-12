@@ -2,6 +2,16 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.7-alpha.1] — Real-Time Live Valorant Match Scores, Active Map Enrichment & 15s Live Refresh
+
+### Real-Time Ongoing Valorant Matches (`ValorantEsportsClient.kt`, `FridayBrain.kt`, `FridayAppContainer.kt`)
+- **Added Live Ongoing Match Feed (`live_score`) + Active Map & Round-by-Round Enrichment:**
+  - Previously, `ValorantEsportsClient` only queried `upcoming` and `results`, making ongoing live matches invisible (for example, showing upcoming matches instead of the live `LOUD vs ENVY` match in progress on `Summit`).
+  - Integrated real-time **`vlrggapi /match?q=live_score`** (with automatic backup via `vlr.orlandomm.net/api/v1/matches?status=live`) plus parallel per-match enrichment (`vlr.orlandomm.net/api/v1/matches/<id>`) delivering exact active map name (e.g., `Summit`), exact round-by-round score, attack/defense half split, format (`Bo1`/`Bo3`), and tournament stage.
+  - Always places `LIVE NOW — Ongoing Valorant Matches` at the very top of tool output and Briefing snapshot, tightens live match cache TTL from `2 minutes` to **`15 seconds`**, and adds multi-token matchup filtering so queries like `"ENVY vs LOUD"` cleanly match `"LOUD vs ENVY"`.
+- **Narrow On-Device ASR Domain Cleanup (`VoiceController.kt`):**
+  - Repairs exact gaming-context on-device ASR slips (such as `"evaluate matches"` → `"Valorant matches"`) while leaving normal English usage (`"evaluate my essay"`) completely untouched.
+
 ## [1.8.6-alpha.1] — Continuous Streaming Wake Word, Non-Cutoff Voice Capture & Content-Invariant Owner Voice Identifier
 
 ### Continuous Real-Time Streaming "Hey FRIDAY" Wake Word

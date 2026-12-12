@@ -81,6 +81,10 @@ class WakeWordMatcherTest {
         assertTrue(wakePcm.size > 2000)
         assertTrue(tapPcm.size > 1000)
         assertTrue(wakePcm.any { it != 0.toShort() })
+
+        // Narrow gaming-context ASR slip cleanup ("evaluate matches" -> "Valorant matches") preserves normal English
+        assertTrue(VoiceController.normalizeDomainTranscript("Are there any evaluate matches today") == "Are there any Valorant matches today")
+        assertTrue(VoiceController.normalizeDomainTranscript("Please evaluate my essay") == "Please evaluate my essay")
     }
 
     private fun synthesizePhraseSignal(freqHz: Double, amp: Double): ShortArray {
