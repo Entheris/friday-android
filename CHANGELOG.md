@@ -2,6 +2,27 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.6.0-alpha.1] — Cyber Violet Holographic Icon, Launch Sequence, Live Fact Cross-Check & Parallel Speed Boost
+
+### Visual Identity & App Launch
+- **New Cyber Violet Holographic Launcher Icon (`ic_launcher_foreground.xml`, `ic_launcher_background.xml`, `ic_launcher_monochrome.xml`):** Replaced the old gold launcher icon and home widget tint with a glowing Cyber Violet & Ice Indigo neural core vector icon with radial nebula backdrop, dual orbital telemetry arcs, smoked inner sphere, 5 gradient plasma filaments, and Material You monochrome icon support.
+- **Cinematic Holographic Launch Animation (`FridayLaunchOverlay.kt`, `MainActivity.kt`):** Added a ~1.35s Stark-inspired holographic boot sequence (singularity bloom, twin expanding shockwave rings, counter-rotating telemetry arcs, symmetrically igniting 7-filament core, sweeping tracked `FRIDAY · NEURAL CORE ONLINE` wordmark, smooth zoom-fade handoff into the live HUD, tap-to-skip, dynamically tinted to your active theme) plus deep space `#05050B` native `windowBackground`.
+
+### Accuracy Verification & Speed Upgrades
+- **Strict Anti-Extrapolation & Live Fact Cross-Check (`FridayBrain.kt`, `ValorantEsportsClient.kt`, `WebResearchClient.kt`):**
+  - Preserved `<description>` snippets and `<pubDate>` timestamps from VLR.gg RSS and Google News PH RSS instead of feeding bare headlines, preventing unwarranted extrapolations (such as assuming someone left a previous team when a headline only mentions an analyst role).
+  - Added explicit anti-extrapolation and mandatory live `web_research` cross-check rules for roster moves, role changes, and surprising claims, plus a `✓ Verified · N live checks ▾` emerald indicator on grounded replies in `HudScreen.kt`.
+- **Fluid Low-Latency Execution (`FridayBrain.kt`, `GeminiReasoningEngine.kt`, `WebResearchClient.kt`):**
+  - Upgraded `FridayBrain` multi-tool rounds to execute concurrent tool calls **truly in parallel** (`coroutineScope + async + awaitAll`).
+  - Parallelized Google News PH RSS + DuckDuckGo lookups inside `WebResearchClient`.
+  - Tuned `GeminiReasoningEngine` on `gemini-2.5-flash` with `thinkingBudget = 256` (cutting multi-second hidden thinking stalls while keeping factual verification sharp, with automatic HTTP 400 fallback if unsupported) and tighter `temperature = 0.35`.
+  - Added short-TTL in-memory caches (`45s–90s`, bypassed on manual Briefing refresh) across Weather, Valorant, Gaming Community, and Web Research for instant follow-up turns.
+- **Includes all `1.5.1-alpha.1` card-separation upgrades:** Color-coded separated topic/game cards in chat + individual Valorant, Free PC Games, and Steam PH cards in Briefing.
+
+### Verification Status
+- **Automated Unit Tests:** `40` unique JUnit tests passed (`0` failures) across all 9 modules (`app`, `core-common`, `core-memory`, `core-tools`, `core-brain`, `core-voice`, `feature-integrations`, `feature-notifications`, `feature-vision`).
+- **Live Galaxy S24 Hardware Verification:** Pending device reconnect (Wireless Debugging resets after phone shutdown/reboot; ready to install & verify live once toggled back on).
+
 ## [1.5.1-alpha.1] — Scannable Topic-Separated Chat Cards & Individual Game/Deal Briefing Cards
 
 ### Readability & Card Separation Upgrades

@@ -1,7 +1,7 @@
 <resources>
     <style name="Theme.FRIDAY" parent="android:Theme.Material.NoActionBar">
-        <item name="android:windowBackground">#070709</item>
-        <item name="android:statusBarColor">#070709</item>
-        <item name="android:navigationBarColor">#070709</item>
+        <item name="android:windowBackground">#05050B</item>
+        <item name="android:statusBarColor">#05050B</item>
+        <item name="android:navigationBarColor">#05050B</item>
     </style>
 </resources>

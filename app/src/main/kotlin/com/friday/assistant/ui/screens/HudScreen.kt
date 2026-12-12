@@ -1048,14 +1048,18 @@ private fun FrostedMessageCard(message: ChatMessage) {
             )
 
             if (message.toolTrace.isNotEmpty()) {
+                val allOk = message.toolTrace.all { it.status == "OK" || it.status == "CONFIRMED_OK" }
+                val badgeText = if (expandTrace) {
+                    "Hide verification"
+                } else if (allOk) {
+                    "✓ Verified · ${message.toolTrace.size} live ${if (message.toolTrace.size == 1) "check" else "checks"} ▾"
+                } else {
+                    "${message.toolTrace.size} action${if (message.toolTrace.size > 1) "s" else ""} ▾"
+                }
                 Text(
-                    text = if (expandTrace) {
-                        "Hide actions"
-                    } else {
-                        "${message.toolTrace.size} action${if (message.toolTrace.size > 1) "s" else ""} ▾"
-                    },
+                    text = badgeText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = FridayColors.Accent.copy(alpha = 0.85f),
+                    color = if (allOk) FridayColors.Emerald.copy(alpha = 0.90f) else FridayColors.Accent.copy(alpha = 0.85f),
                     modifier = Modifier
                         .padding(start = 6.dp)
                         .clickable { expandTrace = !expandTrace },

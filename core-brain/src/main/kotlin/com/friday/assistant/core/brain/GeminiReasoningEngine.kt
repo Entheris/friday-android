@@ -74,6 +74,26 @@ class GeminiReasoningEngine(
             return@withContext firstAttempt.response
         }
 
+        // If a model rejects `thinkingConfig`, retry cleanly without it before any failover
+        if (firstAttempt is AttemptResult.HttpError && firstAttempt.code == 400 &&
+            (firstAttempt.detail.contains("thinkingConfig", ignoreCase = true) ||
+                firstAttempt.detail.contains("thinkingBudget", ignoreCase = true) ||
+                firstAttempt.detail.contains("thinking_config", ignoreCase = true))
+        ) {
+            diagnostics?.warn("GeminiEngine", "Model '$initialModel' rejected thinkingConfig; retrying cleanly without it.")
+            val retryNoThink = executeGenerate(
+                apiKey = apiKey,
+                model = initialModel,
+                request = request,
+                includeTools = true,
+                includeThinkingBudget = false,
+                readTimeoutSec = 24L,
+            )
+            if (retryNoThink is AttemptResult.Parsed) {
+                return@withContext retryNoThink.response
+            }
+        }
+
         // If a specialized/Gemma model rejects `system_instruction` or `tools` (HTTP 400), retry in plain chat mode
         if (firstAttempt is AttemptResult.HttpError && firstAttempt.code == 400 &&
             (firstAttempt.detail.contains("Developer instruction is not enabled", ignoreCase = true) ||
@@ -168,10 +188,17 @@ class GeminiReasoningEngine(
         request: ReasoningRequest,
         includeTools: Boolean,
         inlineSystemPrompt: Boolean = false,
+        includeThinkingBudget: Boolean = true,
         readTimeoutSec: Long = 30L,
     ): AttemptResult {
         val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
-        val payload = buildRequestPayload(request, includeTools = includeTools, inlineSystemPrompt = inlineSystemPrompt)
+        val payload = buildRequestPayload(
+            request = request,
+            model = model,
+            includeTools = includeTools,
+            inlineSystemPrompt = inlineSystemPrompt,
+            includeThinkingBudget = includeThinkingBudget,
+        )
 
         val httpReq = Request.Builder()
             .url(endpoint)
@@ -264,8 +291,10 @@ class GeminiReasoningEngine(
 
     private fun buildRequestPayload(
         request: ReasoningRequest,
+        model: String,
         includeTools: Boolean,
         inlineSystemPrompt: Boolean,
+        includeThinkingBudget: Boolean,
     ): JsonObject = buildJsonObject {
         if (!inlineSystemPrompt && request.systemPrompt.isNotBlank()) {
             put(
@@ -428,10 +457,24 @@ class GeminiReasoningEngine(
         put(
             "generationConfig",
             buildJsonObject {
-                put("temperature", 0.5)
+                put("temperature", 0.35)
                 put("maxOutputTokens", 1024)
+                if (includeThinkingBudget && supportsLowLatencyThinkingBudget(model)) {
+                    // Capping thinking budget to 256 tokens cuts 2.5-flash latency dramatically while keeping factual accuracy sharp
+                    put(
+                        "thinkingConfig",
+                        buildJsonObject {
+                            put("thinkingBudget", 256)
+                        },
+                    )
+                }
             },
         )
+    }
+
+    private fun supportsLowLatencyThinkingBudget(model: String): Boolean {
+        val m = model.lowercase()
+        return m.startsWith("gemini-2.5-flash")
     }
 
     private fun parseGenerateResponse(rawBody: String, model: String): EngineResponse {

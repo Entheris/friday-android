@@ -40,11 +40,23 @@ class OpenMeteoWeatherClient(
     private val httpClient: OkHttpClient = defaultIntegrationHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val cacheLock = Any()
+    private val weatherCache = LinkedHashMap<String, Pair<Long, WeatherReport>>()
 
-    suspend fun fetchByCity(city: String): Result<WeatherReport> = withContext(Dispatchers.IO) {
+    suspend fun fetchByCity(city: String, forceRefresh: Boolean = false): Result<WeatherReport> = withContext(Dispatchers.IO) {
         val cleanCity = city.trim()
         if (cleanCity.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("City name cannot be empty."))
+        }
+        val cacheKey = cleanCity.lowercase()
+        if (!forceRefresh) {
+            synchronized(cacheLock) {
+                weatherCache[cacheKey]?.let { (ts, cached) ->
+                    if (System.currentTimeMillis() - ts < CACHE_TTL_MS) {
+                        return@withContext Result.success(cached)
+                    }
+                }
+            }
         }
         runCatching {
             val first = geocodeSingle(cleanCity)
@@ -71,7 +83,14 @@ class OpenMeteoWeatherClient(
                 .filter { it.isNotBlank() }
                 .distinct()
                 .joinToString(", ")
-            fetchByCoordinates(lat, lon, label).getOrThrow()
+            val report = fetchByCoordinates(lat, lon, label).getOrThrow()
+            synchronized(cacheLock) {
+                weatherCache[cacheKey] = System.currentTimeMillis() to report
+                if (weatherCache.size > 10) {
+                    weatherCache.keys.firstOrNull()?.let { weatherCache.remove(it) }
+                }
+            }
+            report
         }
     }
 
@@ -135,6 +154,8 @@ class OpenMeteoWeatherClient(
     }
 
     companion object {
+        private const val CACHE_TTL_MS = 90_000L
+
         fun describeWmoCode(code: Int): String = when (code) {
             0 -> "Clear sky"
             1, 2 -> "Partly cloudy"

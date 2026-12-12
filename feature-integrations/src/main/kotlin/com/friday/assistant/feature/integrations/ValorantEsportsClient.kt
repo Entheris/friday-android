@@ -41,10 +41,21 @@ class ValorantEsportsClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetchMatches(teamFilter: String = "", focus: String = "all"): Result<String> = withContext(Dispatchers.IO) {
+    @Volatile
+    private var lastCacheKey: String = ""
+    @Volatile
+    private var lastCacheAtMs: Long = 0L
+    @Volatile
+    private var lastCacheValue: String? = null
+
+    suspend fun fetchMatches(teamFilter: String = "", focus: String = "all", forceRefresh: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val rawUrl = endpointUrlProvider().trim()
         val apiKey = apiKeyProvider()?.trim().orEmpty()
         val cleanFocus = focus.trim().lowercase()
+        val cacheKey = "${rawUrl}|${teamFilter.trim().lowercase()}|$cleanFocus"
+        if (!forceRefresh && lastCacheValue != null && lastCacheKey == cacheKey && (System.currentTimeMillis() - lastCacheAtMs) < CACHE_TTL_MS) {
+            return@withContext Result.success(lastCacheValue!!)
+        }
         val includeUpdates = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("update") || cleanFocus.contains("patch") || cleanFocus.contains("news")
         val includeMatches = cleanFocus.isEmpty() || cleanFocus == "all" || cleanFocus.contains("match") || cleanFocus.contains("esport") || cleanFocus.contains("vct") || teamFilter.isNotBlank()
 
@@ -109,7 +120,11 @@ class ValorantEsportsClient(
                     ),
                 )
             } else {
-                Result.success(sections.joinToString("\n\n"))
+                val combined = sections.joinToString("\n\n")
+                lastCacheKey = cacheKey
+                lastCacheAtMs = System.currentTimeMillis()
+                lastCacheValue = combined
+                Result.success(combined)
             }
         }
     }
@@ -156,12 +171,28 @@ class ValorantEsportsClient(
             val el = items.item(i) as? Element ?: continue
             val title = el.getElementsByTagName("title").item(0)?.textContent.orEmpty().trim()
             if (title.isBlank()) continue
-            if (filter.isEmpty() || title.lowercase().contains(filter)) {
-                lines.add("- $title")
+            val rawDesc = el.getElementsByTagName("description").item(0)?.textContent.orEmpty()
+                .replace(Regex("<[^>]*>"), " ")
+                .replace("&amp;", "&")
+                .replace("&quot;", "\"")
+                .replace("&#39;", "'")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+                .take(200)
+            val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim().take(16)
+            val searchable = "$title $rawDesc".lowercase()
+            if (filter.isEmpty() || searchable.contains(filter)) {
+                val datePart = if (pubDate.isNotBlank()) " [$pubDate]" else ""
+                val snippetPart = if (rawDesc.isNotBlank() && !rawDesc.equals(title, ignoreCase = true)) " — $rawDesc" else ""
+                lines.add("- $title$datePart$snippetPart")
             }
             if (lines.size >= 5) break
         }
-        return lines.joinToString("\n")
+        return if (lines.isEmpty()) {
+            ""
+        } else {
+            lines.joinToString("\n") + "\n(Note: Report only what is explicitly stated above; use web_research to cross-check any implied team departure or role change.)"
+        }
     }
 
     private fun fetchSingleEndpoint(url: String, apiKey: String, teamFilter: String): Result<String> = runCatching {
@@ -267,6 +298,7 @@ class ValorantEsportsClient(
     }
 
     companion object {
+        private const val CACHE_TTL_MS = 60_000L
         const val DEFAULT_PUBLIC_UPCOMING_URL = "https://vlrggapi.vercel.app/match?q=upcoming"
         const val DEFAULT_PUBLIC_RESULTS_URL = "https://vlrggapi.vercel.app/match?q=results"
         const val DEFAULT_GAME_VERSION_URL = "https://valorant-api.com/v1/version"

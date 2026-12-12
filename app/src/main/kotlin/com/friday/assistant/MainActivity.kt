@@ -25,10 +25,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import com.friday.assistant.feature.vision.VisualContextRepository
+import com.friday.assistant.ui.components.FridayLaunchOverlay
 import com.friday.assistant.ui.screens.ControlCenterScreen
 import com.friday.assistant.ui.screens.HudScreen
 import com.friday.assistant.ui.screens.WorldMonitorScreen
@@ -85,6 +89,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val uiState by viewModel.uiState.collectAsState()
+            var showLaunchAnimation by rememberSaveable { mutableStateOf(true) }
 
             BackHandler(enabled = uiState.selectedTab != FridayTab.HUD) {
                 viewModel.selectTab(FridayTab.HUD)
@@ -196,6 +201,10 @@ class MainActivity : ComponentActivity() {
                             onDeleteWebhook = viewModel::deleteWebhook,
                         )
                         }
+                    }
+
+                    if (showLaunchAnimation) {
+                        FridayLaunchOverlay(onFinished = { showLaunchAnimation = false })
                     }
                 }
             }

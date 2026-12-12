@@ -90,7 +90,14 @@ class GamingCommunityClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    suspend fun fetchSnapshot(): GamingCommunitySnapshot = withContext(Dispatchers.IO) {
+    @Volatile
+    private var cachedSnapshot: GamingCommunitySnapshot? = null
+
+    suspend fun fetchSnapshot(forceRefresh: Boolean = false): GamingCommunitySnapshot = withContext(Dispatchers.IO) {
+        val existing = cachedSnapshot
+        if (!forceRefresh && existing != null && (System.currentTimeMillis() - existing.fetchedAtMs) < CACHE_TTL_MS) {
+            return@withContext existing
+        }
         val failures = mutableListOf<String>()
 
         coroutineScope {
@@ -114,13 +121,15 @@ class GamingCommunityClient(
                     .onFailure { failures.add("$url (${it.message ?: "error"})") }
             }
 
-            GamingCommunitySnapshot(
+            val snapshot = GamingCommunitySnapshot(
                 fetchedAtMs = System.currentTimeMillis(),
                 headlines = headlines,
                 freeDrops = freeDrops,
                 steamHighlights = steamItems,
                 failedSources = failures,
             )
+            cachedSnapshot = snapshot
+            snapshot
         }
     }
 
@@ -233,6 +242,7 @@ class GamingCommunityClient(
         .trim()
 
     companion object {
+        private const val CACHE_TTL_MS = 90_000L
         const val DEFAULT_STEAM_URL = "https://store.steampowered.com/api/featuredcategories?cc=ph&l=english"
         const val DEFAULT_GAMERPOWER_URL = "https://www.gamerpower.com/api/giveaways?sort-by=popularity"
         val DEFAULT_GAMING_FEEDS = listOf(

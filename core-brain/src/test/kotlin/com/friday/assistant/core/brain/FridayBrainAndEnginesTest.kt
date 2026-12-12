@@ -456,6 +456,72 @@ class FridayBrainAndEnginesTest {
         assertTrue(prompt.contains("favorite_team: Paper Rex"))
         assertTrue(prompt.contains("Buy coffee beans"))
         assertFalse(prompt.contains("Completed item"))
-        assertTrue(prompt.contains("ZERO GENERIC FILLER"))
+        assertTrue(prompt.contains("ZERO EXTRAPOLATION"))
+        assertTrue(prompt.contains("MANDATORY LIVE FACT CROSS-CHECK"))
+    }
+
+    @Test
+    fun `gemini engine caps thinkingBudget on 2-5-flash and retries cleanly if rejected, while brain runs multi-tools in parallel`() = runTest {
+        val server = MockWebServer()
+        // Round 1: server rejects thinkingConfig with 400 -> engine retries cleanly without it -> returns 2 tool calls
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"Unknown field thinkingConfig"}}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "candidates": [{
+                    "content": {
+                      "role": "model",
+                      "parts": [
+                        { "functionCall": { "name": "device_status", "args": {} } },
+                        { "functionCall": { "name": "list_notes", "args": {} } }
+                      ]
+                    }
+                  }]
+                }
+                """.trimIndent(),
+            ),
+        )
+        // Round 2: final synthesized answer
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Verified both checks in parallel, boss."}]}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val registry = ToolRegistry()
+            registry.register(
+                ToolSpec(ToolNames.DEVICE_STATUS, "Status", "Status", "Device", ToolRiskLevel.READ_ONLY),
+            ) { ToolExecutionResult.Success("Battery 90%") }
+            registry.register(
+                ToolSpec(ToolNames.LIST_NOTES, "Notes", "Notes", "Notes", ToolRiskLevel.READ_ONLY),
+            ) { ToolExecutionResult.Success("1 open note") }
+
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-key" },
+                modelProvider = { "gemini-2.5-flash" },
+                baseUrl = server.url("/").toString(),
+            )
+            val brain = FridayBrain(registry, geminiEngine = gemini, openAiEngine = OfflineLocalReasoningEngine())
+            val res = brain.handleUserTurn(
+                userPrompt = "Check both status and notes",
+                history = emptyList(),
+                memoryFacts = emptyList(),
+                settings = AssistantSettings(providerType = AiProviderType.GEMINI, geminiModel = "gemini-2.5-flash"),
+                capabilities = DeviceCapabilities.genericFallback(),
+            )
+            assertTrue(res is BrainTurnResult.Completed)
+            val msg = (res as BrainTurnResult.Completed).assistantMessage
+            assertEquals("Verified both checks in parallel, boss.", msg.content)
+            assertEquals(2, msg.toolTrace.size)
+
+            val firstReqBody = server.takeRequest().body.readUtf8()
+            assertTrue("2.5-flash should send thinkingBudget=256", firstReqBody.contains("\"thinkingBudget\":256"))
+            val retryReqBody = server.takeRequest().body.readUtf8()
+            assertFalse("400 retry must omit thinkingConfig", retryReqBody.contains("thinkingConfig"))
+        } finally {
+            server.shutdown()
+        }
     }
 }

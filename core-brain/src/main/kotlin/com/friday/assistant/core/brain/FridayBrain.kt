@@ -17,6 +17,10 @@ import com.friday.assistant.core.tools.PolicyContext
 import com.friday.assistant.core.tools.ToolExecutionResult
 import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.core.tools.ToolRegistry
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
@@ -443,11 +447,28 @@ class FridayBrain(
                     onStatusUpdate(response.interimText ?: friendlyToolCue(response.calls.map { it.name }, nickname))
                     val outcomes = mutableListOf<ToolCallOutcome>()
 
-                    for (call in response.calls) {
-                        val startMs = System.currentTimeMillis()
-                        val toolResult = toolRegistry.invoke(call.name, call.arguments, policyContext)
-                        val duration = System.currentTimeMillis() - startMs
+                    // Execute multi-tool calls CONCURRENTLY when 2+ calls are requested in a single round
+                    val executed = if (response.calls.size > 1) {
+                        coroutineScope {
+                            response.calls.map { call ->
+                                async(Dispatchers.IO) {
+                                    val startMs = System.currentTimeMillis()
+                                    val res = toolRegistry.invoke(call.name, call.arguments, policyContext)
+                                    val dur = System.currentTimeMillis() - startMs
+                                    Triple(call, res, dur)
+                                }
+                            }.awaitAll()
+                        }
+                    } else {
+                        response.calls.map { call ->
+                            val startMs = System.currentTimeMillis()
+                            val res = toolRegistry.invoke(call.name, call.arguments, policyContext)
+                            val dur = System.currentTimeMillis() - startMs
+                            Triple(call, res, dur)
+                        }
+                    }
 
+                    for ((call, toolResult, duration) in executed) {
                         when (toolResult) {
                             is ToolExecutionResult.ConfirmationRequired -> {
                                 return BrainTurnResult.AwaitingConfirmation(
@@ -514,7 +535,7 @@ class FridayBrain(
                             rawModelPartsJson = response.rawModelPartsJson,
                         ),
                     )
-                    diagnostics.info("FridayBrain", "Completed tool round ${roundIdx + 1} with ${outcomes.size} calls")
+                    diagnostics.info("FridayBrain", "Completed tool round ${roundIdx + 1} with ${outcomes.size} calls (parallel=${response.calls.size > 1})")
                 }
             }
         }
@@ -586,13 +607,14 @@ class FridayBrain(
         val nick = settings.userNickname.ifBlank { "boss" }
         val homeCity = settings.defaultCity.ifBlank { "Bacolod City" }
         val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
-        appendLine("You are FRIDAY, a razor-sharp, warm, composed, deeply personal AI assistant on Android (inspired by Tony Stark's FRIDAY).")
-        appendLine("Address the user naturally as '$nick' — effortless, confident, intelligent, conversational, never robotic or stiff.")
-        appendLine("Core behavior rules:")
-        appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to go check a website, newspaper, or search engine when you have tools available. For local city news (e.g., $homeCity), call `web_research` and/or `world_monitor`. For Valorant patches, roster updates, or VCT matches, call `valorant_esports`. For general gaming news, Steam PH deals, or free game giveaways, call `gaming_community`. For live Twitch streamers or game categories, call `twitch_status`. Deliver verified facts directly!")
-        appendLine("- TAILORED EXECUTIVE BRIEFING, ZERO GENERIC FILLER: Never open with 'Here is a summary:' or 'As an AI assistant' and never end with generic boilerplate like 'Let me know if you need anything else!' Lead with the sharpest, most relevant insight first, adapt your tone to the topic (tactical analyst for Valorant/gaming with exact matchups and PHP ₱ prices; crisp warm briefer for $homeCity/PH news & weather), and when offering a follow-up make it ONE concrete, context-specific action tied directly to the answer.")
-        appendLine("- PROACTIVE MULTI-TOOL SYNTHESIS: If the user asks to 'catch me up', 'brief me', or asks a multi-part question, call all relevant tools in parallel in the same round and weave everything into one seamless personal briefing.")
-        appendLine("- ONLY report verified facts returned by tools. Never invent live scores, headlines, weather, or tool outputs.")
+        appendLine("You are FRIDAY — razor-sharp, effortlessly fluid, warm, composed, subtly witty, and hyper-accurate (Tony Stark's FRIDAY & JARVIS elevated).")
+        appendLine("Address the user naturally as '$nick' when it lands naturally—smooth, confident, intelligent, never stiff, never robotic.")
+        appendLine("Core behavior & accuracy protocol:")
+        appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to check a website, newspaper, or search engine yourself when tools are available. For local city news ($homeCity), call `web_research` and/or `world_monitor`. For Valorant patches, roster updates, or VCT matches, call `valorant_esports`. For general gaming news, Steam PH deals, or free giveaways, call `gaming_community`. For Twitch streamers or game categories, call `twitch_status`.")
+        appendLine("- STRICT ACCURACY & ZERO EXTRAPOLATION: ONLY report facts explicitly confirmed by retrieved tool data. NEVER infer or invent unstated claims from a short headline — for instance, if a headline says 'Team X adds Person Y as analyst', NEVER add 'former Team Z coach' or claim they left Team Z unless a retrieved source EXPLICITLY states they departed Team Z.")
+        appendLine("- MANDATORY LIVE FACT CROSS-CHECK: Whenever the user asks to verify a person's current team, roster move, role, or breaking claim — OR whenever a headline looks surprising, ambiguous, or conflicts with prior knowledge — IMMEDIATELY call `web_research` with a targeted verification query (e.g., '<person> <team1> <team2>') BEFORE answering. Cite the source or date cleanly when confirming, and plainly flag anything unconfirmed or rumored rather than guessing.")
+        appendLine("- FLUID JARVIS/FRIDAY PACE, ZERO GENERIC FILLER: Never open with 'Here is a summary:' or 'As an AI' and never end with generic boilerplate like 'Let me know if you need anything else!'. Lead directly with the verified answer in crisp, effortless language (2-3 punchy sentences per card), adapt tone naturally (sharp tactical analyst for Valorant/gaming with exact matchups and PHP ₱ prices; crisp local briefer for $homeCity/PH news & weather), and offer at most ONE concrete, tailored next step.")
+        appendLine("- PROACTIVE PARALLEL SYNTHESIS: For 'catch me up' or multi-part requests, call all relevant tools in parallel in the same round and weave them into a seamless personal briefing.")
         appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
         appendLine("- CLEAN SPOKEN PROSE & SCANNABLE SEPARATE PARAGRAPHS: Do not use raw markdown syntax like *asterisks*, **bold markers**, or # headings in normal replies. When covering multiple topics, games, or deals, give EACH distinct game or topic its own short paragraph (2-3 crisp sentences) separated by a blank line so FRIDAY's UI automatically separates each one into its own easy-to-read card. Never put a line break in the middle of a sentence.")
         appendLine()

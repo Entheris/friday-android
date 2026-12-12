@@ -642,20 +642,20 @@ class FridayAppContainer(context: Context) {
         return snap
     }
 
-    suspend fun refreshWeatherDirect(city: String = _settings.value.defaultCity): Result<WeatherReport> {
-        val res = weatherClient.fetchByCity(city)
+    suspend fun refreshWeatherDirect(city: String = _settings.value.defaultCity, forceRefresh: Boolean = false): Result<WeatherReport> {
+        val res = weatherClient.fetchByCity(city, forceRefresh = forceRefresh)
         res.onSuccess { _latestWeather.value = it }
         return res
     }
 
-    suspend fun refreshGamingCommunityDirect(): GamingCommunitySnapshot {
-        val snap = gamingCommunityClient.fetchSnapshot()
+    suspend fun refreshGamingCommunityDirect(forceRefresh: Boolean = false): GamingCommunitySnapshot {
+        val snap = gamingCommunityClient.fetchSnapshot(forceRefresh = forceRefresh)
         _latestGamingSnapshot.value = snap
         return snap
     }
 
-    suspend fun refreshValorantPulseDirect(): Result<String> {
-        val res = valorantClient.fetchMatches(focus = "all")
+    suspend fun refreshValorantPulseDirect(forceRefresh: Boolean = false): Result<String> {
+        val res = valorantClient.fetchMatches(focus = "all", forceRefresh = forceRefresh)
         res.onSuccess { _latestValorantPulse.value = it }
         return res
     }

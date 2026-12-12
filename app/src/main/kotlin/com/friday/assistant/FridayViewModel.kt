@@ -906,9 +906,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isRefreshingMonitor = true) }
             coroutineScope {
                 val newsJob = if (s.optInWorldMonitor) async { container.refreshWorldMonitorDirect() } else null
-                val weatherJob = if (s.optInWeather) async { container.refreshWeatherDirect(s.defaultCity) } else null
-                val gamingJob = if (s.optInGamingCommunity) async { container.refreshGamingCommunityDirect() } else null
-                val valJob = if (s.optInValorant) async { container.refreshValorantPulseDirect() } else null
+                val weatherJob = if (s.optInWeather) async { container.refreshWeatherDirect(s.defaultCity, forceRefresh = true) } else null
+                val gamingJob = if (s.optInGamingCommunity) async { container.refreshGamingCommunityDirect(forceRefresh = true) } else null
+                val valJob = if (s.optInValorant) async { container.refreshValorantPulseDirect(forceRefresh = true) } else null
                 newsJob?.await()
                 weatherJob?.await()
                 gamingJob?.await()

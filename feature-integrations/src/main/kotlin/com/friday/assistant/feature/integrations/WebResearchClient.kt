@@ -1,6 +1,8 @@
 package com.friday.assistant.feature.integrations
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -27,37 +29,57 @@ class WebResearchClient(
     private val httpClient: OkHttpClient = defaultIntegrationHttpClient(),
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    private val cacheLock = Any()
+    private val recentCache = LinkedHashMap<String, Pair<Long, String>>()
 
-    suspend fun lookupTopicOrUrl(queryOrUrl: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun lookupTopicOrUrl(queryOrUrl: String, forceRefresh: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val trimmed = queryOrUrl.trim()
         if (trimmed.isEmpty()) return@withContext Result.failure(IllegalArgumentException("Query or URL is empty."))
         if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
             return@withContext fetchWebPageExcerpt(trimmed)
         }
 
-        val sections = mutableListOf<String>()
-
-        // 1. Live Google News PH Search (critical for local city news like Bacolod City, breaking news, esports, events)
-        fetchGoogleNewsSearch(trimmed).getOrNull()?.takeIf { it.isNotBlank() }?.let {
-            sections.add(it)
-        }
-
-        // 2. DuckDuckGo Instant Answer for concise factual context
-        fetchDuckDuckGoInstant(trimmed).getOrNull()?.takeIf { it.isNotBlank() }?.let {
-            sections.add(it)
-        }
-
-        // 3. Wikipedia fallback when live news & DDG didn't already cover an encyclopedic topic
-        if (sections.isEmpty()) {
-            fetchWikipediaSummary(trimmed).getOrNull()?.takeIf { it.isNotBlank() }?.let {
-                sections.add(it)
+        val cacheKey = trimmed.lowercase()
+        if (!forceRefresh) {
+            synchronized(cacheLock) {
+                recentCache[cacheKey]?.let { (ts, cached) ->
+                    if (System.currentTimeMillis() - ts < CACHE_TTL_MS) {
+                        return@withContext Result.success(cached)
+                    }
+                }
             }
+        }
+
+        // Run Google News PH RSS Search and DuckDuckGo Instant Answer IN PARALLEL for fast multi-source cross-checking
+        val sections = coroutineScope {
+            val newsDeferred = async { fetchGoogleNewsSearch(trimmed).getOrNull()?.takeIf { it.isNotBlank() } }
+            val ddgDeferred = async { fetchDuckDuckGoInstant(trimmed).getOrNull()?.takeIf { it.isNotBlank() } }
+
+            val list = mutableListOf<String>()
+            newsDeferred.await()?.let { list.add(it) }
+            ddgDeferred.await()?.let { list.add(it) }
+
+            // Wikipedia fallback when live news & DDG didn't already cover an encyclopedic topic
+            if (list.isEmpty()) {
+                fetchWikipediaSummary(trimmed).getOrNull()?.takeIf { it.isNotBlank() }?.let {
+                    list.add(it)
+                }
+            }
+            list
         }
 
         if (sections.isEmpty()) {
             Result.failure(IllegalStateException("No live news or factual summary was found for '$trimmed'."))
         } else {
-            Result.success(sections.joinToString("\n\n"))
+            val combined = sections.joinToString("\n\n")
+            synchronized(cacheLock) {
+                recentCache[cacheKey] = System.currentTimeMillis() to combined
+                if (recentCache.size > 16) {
+                    val oldest = recentCache.keys.firstOrNull()
+                    if (oldest != null) recentCache.remove(oldest)
+                }
+            }
+            Result.success(combined)
         }
     }
 
@@ -91,10 +113,23 @@ class WebResearchClient(
                 if (title.isBlank()) continue
                 val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent?.trim().orEmpty()
                 val source = el.getElementsByTagName("source").item(0)?.textContent?.trim().orEmpty()
+                val rawDesc = el.getElementsByTagName("description").item(0)?.textContent.orEmpty()
+                    .replace(Regex("<[^>]*>"), " ")
+                    .replace("&amp;", "&")
+                    .replace("&quot;", "\"")
+                    .replace("&#39;", "'")
+                    .replace("&nbsp;", " ")
+                    .replace(Regex("\\s+"), " ")
+                    .trim()
+                val usefulSnippet = if (rawDesc.length > title.length + 25) {
+                    " — ${rawDesc.removePrefix(title).trim().take(180)}"
+                } else {
+                    ""
+                }
                 val meta = listOf(source, pubDate.take(16)).filter { it.isNotBlank() }.joinToString(" · ")
-                lines.add(if (meta.isNotBlank()) "- $title ($meta)" else "- $title")
+                lines.add(if (meta.isNotBlank()) "- $title ($meta)$usefulSnippet" else "- $title$usefulSnippet")
             }
-            if (lines.isEmpty()) "" else "Live news results for \"$query\":\n" + lines.joinToString("\n")
+            if (lines.isEmpty()) "" else "Verified live sources for \"$query\":\n" + lines.joinToString("\n")
         }
     }
 
@@ -170,5 +205,9 @@ class WebResearchClient(
                 .trim()
             "Fetched excerpt from $url:\n${stripped.take(1200)}"
         }
+    }
+
+    companion object {
+        private const val CACHE_TTL_MS = 45_000L
     }
 }

@@ -69,8 +69,17 @@ class IntegrationsClientsTest {
             }
         """.trimIndent()
 
-        server.enqueue(MockResponse().setResponseCode(200).setBody(gnewsXml))
-        server.enqueue(MockResponse().setResponseCode(200).setBody(ddgJson))
+        var sawPhLocale = false
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().startsWith("/rss/search") -> {
+                    if (request.path.orEmpty().contains("hl=en-PH&gl=PH")) sawPhLocale = true
+                    MockResponse().setResponseCode(200).setBody(gnewsXml)
+                }
+                request.path.orEmpty().startsWith("/ddg") -> MockResponse().setResponseCode(200).setBody(ddgJson)
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
         server.start()
         try {
             val client = WebResearchClient(
@@ -84,9 +93,7 @@ class IntegrationsClientsTest {
             assertTrue(text.contains("Bacolod City opens new solar streetlights"))
             assertTrue(text.contains("Visayan Daily Star"))
             assertTrue(text.contains("Negros Occidental"))
-
-            val req1 = server.takeRequest()
-            assertTrue(req1.path.orEmpty().contains("hl=en-PH&gl=PH"))
+            assertTrue("Expected hl=en-PH&gl=PH locale on Google News RSS request", sawPhLocale)
         } finally {
             server.shutdown()
         }
@@ -287,7 +294,7 @@ class IntegrationsClientsTest {
                     """{"status":200,"data":{"version":"10.04.00","branch":"release-10.04","buildDate":"2026-12-10T10:00:00Z"}}""",
                 )
                 request.path.orEmpty().contains("/rss") -> MockResponse().setResponseCode(200).setBody(
-                    """<?xml version="1.0"?><rss version="2.0"><channel><item><title>Valorant Patch 10.04 Agent Balance Changes</title></item></channel></rss>""",
+                    """<?xml version="1.0"?><rss version="2.0"><channel><item><title>Valorant Patch 10.04 Agent Balance Changes</title><description>Updated duelist abilities and map fixes.</description><pubDate>Thu, 10 Dec 2026</pubDate></item></channel></rss>""",
                 )
                 else -> MockResponse().setResponseCode(200).setBody("""{"data":{"segments":[]}}""")
             }
@@ -307,6 +314,8 @@ class IntegrationsClientsTest {
             val body = res.getOrThrow()
             assertTrue(body.contains("v10.04.00"))
             assertTrue(body.contains("Valorant Patch 10.04 Agent Balance Changes"))
+            assertTrue(body.contains("Updated duelist abilities"))
+            assertTrue(body.contains("web_research"))
         } finally {
             server.shutdown()
         }

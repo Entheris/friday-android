@@ -13,7 +13,7 @@
         android:layout_height="26dp"
         android:contentDescription="@string/app_name"
         android:src="@drawable/ic_friday_tile"
-        android:tint="#F5A524" />
+        android:tint="#A78BFA" />
 
     <LinearLayout
         android:layout_width="0dp"
