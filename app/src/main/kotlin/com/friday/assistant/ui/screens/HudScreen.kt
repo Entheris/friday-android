@@ -148,6 +148,7 @@ fun HudScreen(
 
     val isThinking = uiState.assistantState == AssistantState.THINKING
     val isListening = uiState.assistantState == AssistantState.LISTENING
+    val isWakeArmed = uiState.isWakeWordListening && !isListening && uiState.assistantState == AssistantState.IDLE
 
     LaunchedEffect(uiState.messages.size, isThinking) {
         val targetIndex = (uiState.messages.size + if (isThinking) 1 else 0) - 1
@@ -247,9 +248,10 @@ fun HudScreen(
                                     .size(8.dp)
                                     .clip(CircleShape)
                                     .background(
-                                        when (uiState.assistantState) {
-                                            AssistantState.ERROR -> FridayColors.Crimson
-                                            AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
+                                        when {
+                                            uiState.assistantState == AssistantState.ERROR -> FridayColors.Crimson
+                                            uiState.assistantState == AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
+                                            isListening || isWakeArmed -> FridayColors.Emerald
                                             else -> FridayColors.Accent
                                         },
                                     ),
@@ -513,20 +515,44 @@ fun HudScreen(
                             modifier = Modifier.padding(horizontal = 14.dp),
                         )
 
+                        val activeListeningText = if (uiState.listeningTriggeredByWakeWord) {
+                            "Heard \"Hey FRIDAY\" · Speak now"
+                        } else {
+                            "Listening · Speak now"
+                        }
                         val stateLabel = when (uiState.assistantState) {
-                            AssistantState.LISTENING -> "Listening…"
+                            AssistantState.LISTENING -> activeListeningText
                             AssistantState.THINKING -> "Processing…"
                             AssistantState.SPEAKING -> "Speaking · tap core to interrupt"
                             AssistantState.AWAITING_CONFIRMATION -> "Awaiting confirmation"
                             AssistantState.ERROR -> "Tap core to retry"
-                            AssistantState.IDLE -> "Tap core to speak"
+                            AssistantState.IDLE -> if (isWakeArmed) {
+                                "Listening for \"Hey FRIDAY\" · Tap to speak"
+                            } else {
+                                "Tap core to speak"
+                            }
                         }
+                        val pillHighlightGreen = isListening || isWakeArmed
                         Surface(
+                            onClick = {
+                                if (uiState.assistantState == AssistantState.IDLE || isListening || uiState.assistantState == AssistantState.ERROR) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onVisualizerTap()
+                                }
+                            },
                             shape = RoundedCornerShape(20.dp),
-                            color = if (isListening) FridayColors.Emerald.copy(alpha = 0.18f) else FridayColors.AccentDim.copy(alpha = 0.65f),
+                            color = when {
+                                isListening -> FridayColors.Emerald.copy(alpha = 0.20f)
+                                isWakeArmed -> FridayColors.Emerald.copy(alpha = 0.11f)
+                                else -> FridayColors.AccentDim.copy(alpha = 0.65f)
+                            },
                             border = BorderStroke(
-                                width = if (isListening) 1.dp else 0.75.dp,
-                                color = if (isListening) FridayColors.Emerald.copy(alpha = 0.75f) else FridayColors.GlassBorder,
+                                width = if (isListening) 1.1.dp else 0.75.dp,
+                                color = when {
+                                    isListening -> FridayColors.Emerald.copy(alpha = 0.80f)
+                                    isWakeArmed -> FridayColors.Emerald.copy(alpha = 0.42f)
+                                    else -> FridayColors.GlassBorder
+                                },
                             ),
                         ) {
                             Row(
@@ -536,13 +562,20 @@ fun HudScreen(
                             ) {
                                 if (isListening) {
                                     PulsingLiveDot(color = FridayColors.Emerald)
+                                } else if (isWakeArmed) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(FridayColors.Emerald),
+                                    )
                                 }
                                 Text(
-                                    text = if (isListening) "Listening · Speak now" else stateLabel,
+                                    text = stateLabel,
                                     style = MaterialTheme.typography.labelMedium.copy(
                                         fontWeight = if (isListening) FontWeight.SemiBold else FontWeight.Medium,
                                     ),
-                                    color = if (isListening) FridayColors.Emerald else FridayColors.AccentSoft,
+                                    color = if (pillHighlightGreen) FridayColors.Emerald else FridayColors.AccentSoft,
                                 )
                             }
                         }
@@ -574,28 +607,57 @@ fun HudScreen(
                         sizeDp = if (isListening) 104.dp else 90.dp,
                     )
                     AnimatedVisibility(
-                        visible = isListening,
+                        visible = isListening || isWakeArmed,
                         enter = fadeIn(tween(160)) + expandVertically(tween(180)),
                         exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
                     ) {
+                        val compactBadgeLabel = when {
+                            isListening && uiState.listeningTriggeredByWakeWord -> "HEARD \"HEY FRIDAY\" · Speak now"
+                            isListening -> "LISTENING · Speak now"
+                            else -> "Hey FRIDAY · Ready"
+                        }
                         Surface(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onVisualizerTap()
+                            },
                             shape = RoundedCornerShape(16.dp),
-                            color = FridayColors.Emerald.copy(alpha = 0.16f),
-                            border = BorderStroke(0.9.dp, FridayColors.Emerald.copy(alpha = 0.72f)),
+                            color = if (isListening) {
+                                FridayColors.Emerald.copy(alpha = 0.18f)
+                            } else {
+                                FridayColors.Emerald.copy(alpha = 0.09f)
+                            },
+                            border = BorderStroke(
+                                width = if (isListening) 1.dp else 0.7.dp,
+                                color = if (isListening) {
+                                    FridayColors.Emerald.copy(alpha = 0.78f)
+                                } else {
+                                    FridayColors.Emerald.copy(alpha = 0.34f)
+                                },
+                            ),
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(7.dp),
                             ) {
-                                PulsingLiveDot(color = FridayColors.Emerald)
+                                if (isListening) {
+                                    PulsingLiveDot(color = FridayColors.Emerald)
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(FridayColors.Emerald),
+                                    )
+                                }
                                 Text(
-                                    text = "LISTENING · Speak now",
+                                    text = compactBadgeLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        letterSpacing = 0.7.sp,
+                                        fontWeight = if (isListening) FontWeight.SemiBold else FontWeight.Medium,
+                                        letterSpacing = if (isListening) 0.7.sp else 0.3.sp,
                                     ),
-                                    color = FridayColors.Emerald,
+                                    color = if (isListening) FridayColors.Emerald else FridayColors.Emerald.copy(alpha = 0.88f),
                                 )
                             }
                         }
@@ -834,9 +896,11 @@ fun HudScreen(
                         ) {
                             if (inputText.isEmpty()) {
                                 Text(
-                                    text = "Ask FRIDAY anything…",
+                                    text = if (isWakeArmed) "Ask or say \"Hey FRIDAY\"…" else "Ask FRIDAY anything…",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = FridayColors.TextMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             BasicTextField(
@@ -1405,6 +1469,7 @@ private fun LiveListeningDockWave(
     )
 
     val displayHint = when {
+        partialText.startsWith("Heard", ignoreCase = true) -> "Hey FRIDAY heard · Speak"
         partialText.isNotBlank() &&
             !partialText.startsWith("Listening", ignoreCase = true) &&
             !partialText.startsWith("Owner Voice", ignoreCase = true) -> partialText

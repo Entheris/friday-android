@@ -537,6 +537,27 @@ class FridayBrain(
                         ),
                     )
                     diagnostics.info("FridayBrain", "Completed tool round ${roundIdx + 1} with ${outcomes.size} calls (parallel=${response.calls.size > 1})")
+
+                    // Instant fast-finish for single direct device-action tools (play_music, open_app, timer, alarm, flashlight):
+                    // avoids wasting an extra 1.5-2.5s LLM round-trip just to rephrase "Now playing X on Spotify."!
+                    if (outcomes.size == 1 &&
+                        !outcomes.first().isError &&
+                        outcomes.first().toolName in DIRECT_FINISH_TOOLS
+                    ) {
+                        val actionSummary = outcomes.first().outputText.trim()
+                        if (actionSummary.isNotEmpty()) {
+                            return BrainTurnResult.Completed(
+                                assistantMessage = ChatMessage(
+                                    role = MessageRole.ASSISTANT,
+                                    content = actionSummary,
+                                    toolTrace = traces,
+                                    attachmentSummary = visualFrame?.let { "${it.label} (${it.width}x${it.height})" },
+                                    modelUsed = "${response.modelUsed}+direct-action",
+                                ),
+                                uiAction = pendingUiAction,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -717,5 +738,12 @@ class FridayBrain(
 
     companion object {
         private const val MAX_TOOL_ROUNDS = 3
+        private val DIRECT_FINISH_TOOLS = setOf(
+            ToolNames.PLAY_MUSIC,
+            ToolNames.OPEN_APP,
+            ToolNames.SET_TIMER,
+            ToolNames.SET_ALARM,
+            ToolNames.TOGGLE_FLASHLIGHT,
+        )
     }
 }

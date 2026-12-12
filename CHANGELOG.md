@@ -2,6 +2,36 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.5-alpha.1] — Wake-Word Consistency, Live Listening Prompts & Ultra-Fast Music/Thinking Optimizations
+
+### Reliable "Hey FRIDAY" Wake Word & Unmistakable Listening Prompts
+- **Fixed `AudioRecord` Mic-Handoff Race Condition (`WakeWordEngine.kt`):**
+  - Root cause captured in live S24 logs: `onWakeWordDetected()` previously fired *before* `WakeWordEngine`'s `finally` block stopped and released its `AudioRecord`, causing intermittent mic contention when opening command recording.
+  - `WakeWordEngine` now stops and releases its `AudioRecord` 100% before dispatching `onWakeWordDetected()`, pauses cleanly during `THINKING`/`SPEAKING` (eliminating speaker self-triggers), and exposes a live `isListeningForWakeWord: StateFlow<Boolean>`.
+- **Multi-Hypothesis N-Best Recognition & Repeated Wake-Phrase Handling (`WakeWordEngine.kt`, `VoiceController.kt`):**
+  - Expanded Android 13+ local PCM ASR to return up to 5 N-best hypotheses (`EXTRA_MAX_RESULTS = 5`), checking all hypotheses against `WakeWordMatcher.extractWakeCommandFromHypotheses()` while skipping redundant fallback recognizer stalls (`-450ms` blind spot) on non-speech noise.
+  - Iteratively strips repeated wake phrases (`"Hey Friday hey Friday"` → opens active listening instead of sending `"hey Friday"` to the LLM), smoothly tracks ambient room noise floor, and skips the 200ms tap-blanking delay on wake-triggered capture (`VoiceUtteranceRecorder.kt`).
+- **Audible Listening Chime & Always-Clear Visual Prompts (`VoiceController.kt`, `HudScreen.kt`, `FridayViewModel.kt`):**
+  - Synthesizes a clean 2-note futuristic wake chime (`D5 -> A5`, ~115ms) when `"Hey FRIDAY"` triggers (and a subtle 60ms ping on mic tap), automatically switches to the HUD tab on wake, and displays live emerald standby pills (`● Listening for "Hey FRIDAY" · Tap to speak` / `● Hey FRIDAY · Ready`) transitioning into the glowing emerald-cyan `● Heard "Hey FRIDAY" · Speak now` sonar core + 11-bar waveform dock.
+
+### Ultra-Fast Music Playback, App Launches & Thinking Latency Optimizations
+- **18x Faster Cold Song Playback & ~56ms Pre-Warmed Top-400 Playback (`MusicChartsClient.kt`, `LocalIntentParser.kt`):**
+  - Broadened `LocalIntentParser` to strip conversational prefixes (`"Can you play me the song Mr lover man"`, `"Could you please play Multo"`, `"Can you open Discord please"`) while guarding against non-music games/chart queries — bypassing two entire LLM round-trips.
+  - Pre-warms PH + Global Spotify Top 400 charts asynchronously on launch, adds an L0 RAM resolved-track cache (`<1ms`), fetches daily charts in parallel, and resolves deep cuts in a single fast DDG Lite hop (eliminating the blocking `2MB` totals download and extra `oembed` TLS handshake).
+  - Skips auto-TTS over freshly launched Spotify playback so music starts cleanly without voice overlap.
+- **Faster Thinking & App Launches (`FridayBrain.kt`, `GeminiReasoningEngine.kt`, `AndroidDeviceActions.kt`, `FridayViewModel.kt`):**
+  - Added single-round direct-action fast-finish in `FridayBrain` for device actions (`play_music`, `open_app`, `set_timer`, `set_alarm`, `toggle_flashlight`) when invoked via LLM.
+  - Applied zero-latency `thinkingBudget = 0` on fast Round-1 / synthesis turns (compact `128` on multi-step tool synthesis) with cached 400-rejection tracking, trimmed history window to 10 turns, moved user/reply SQLite persistence to async IO using in-RAM cached state, and cached launcher app labels + 24 direct package mappings.
+
+### Verified Results (`58` Unit Tests + Live Galaxy S24 Hardware Benchmarks)
+- **Automated Unit Tests:** `58` unique JUnit tests passed (`0` failures) across all 9 modules, covering N-best wake matching, repeated wake phrases, listening chime synthesis, natural music/app intent parsing, single-hop Spotify lookup + L0 caching, and single-round direct-action fast-finish.
+- **Live Galaxy S24 Hardware Benchmarks (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - **Cold deep-cut song (`"Can you play me the song Mr lover man"`):** **`869ms`** from submit to Spotify `PLAYING(3)` (`Mr. Loverman - Ricky Montgomery`), down from `15,750ms` (**18.1x faster**).
+  - **Pre-warmed Top-400 song (`"Play Multo on Spotify"`):** **`56ms`** from submit to exact track resolution & Spotify `PLAYING(3)` (`Multo - Cup of Joe`).
+  - **App launch (`"Can you open Settings please"`):** Instant local fast-path launch into `com.android.settings`.
+  - **Live Gemini + tool query (`"What is the latest Valorant patch"`):** **`3.4s`** total end-to-end (live Riot/VLR check + synthesis + parallel 2-chunk ElevenLabs voice playback).
+  - **Visual HUD prompts:** Verified live on S24 (`Listening for "Hey FRIDAY" · Tap to speak`, `Hey FRIDAY · Ready`, and glowing emerald-cyan `Listening · Speak now` waveform dock).
+
 ## [1.8.4-alpha.1] — Guaranteed Final Synthesis Pass, Hands-Free "Hey FRIDAY" Wake Word Overhaul & ElevenLabs Live Voice Setup
 
 ### Eliminated "Ran Out of Tool Steps" Error

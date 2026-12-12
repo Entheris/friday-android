@@ -2,7 +2,10 @@ package com.friday.assistant.feature.integrations
 
 import com.friday.assistant.core.common.FreshnessTimeFormatter
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -14,6 +17,7 @@ import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class MusicChartEntry(
@@ -68,6 +72,24 @@ class MusicChartsClient(
     private val cache = LinkedHashMap<String, Pair<Long, MusicChartSnapshot>>()
     private val catalogLock = Any()
     private var cachedTotalsCatalog: Pair<Long, List<SpotifyTrackMatch>>? = null
+    private val resolvedTrackCache = ConcurrentHashMap<String, Pair<Long, SpotifyTrackMatch>>()
+    private val fastLookupHttpClient: OkHttpClient = httpClient.newBuilder()
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .build()
+
+    /**
+     * Silently pre-warms PH + Global Spotify Top 200 charts in parallel (~28KB gzipped total)
+     * so popular OPM & global tracks resolve to exact `spotify:track:<id>:play` URIs in <2ms!
+     */
+    suspend fun warmTopCharts() = withContext(Dispatchers.IO) {
+        coroutineScope {
+            val ph = async { runCatching { getCachedOrFetchDailyFull("ph") } }
+            val global = async { runCatching { getCachedOrFetchDailyFull("global") } }
+            ph.await()
+            global.await()
+        }
+    }
 
     suspend fun fetchTopSongs(
         country: String = "ph",
@@ -258,23 +280,45 @@ class MusicChartsClient(
     }
 
     /**
-     * Resolves a natural song query (e.g. "Multo", "Alice by GDEE", "Bohemian Rhapsody") to an exact
-     * 22-character Spotify Track ID so Android Spotify can directly autoplay via `spotify:track:<id>:play`.
+     * Resolves a natural song query (e.g. "Multo", "Alice by GDEE", "Mr Lover Man", "Bohemian Rhapsody")
+     * to an exact 22-character Spotify Track ID so Android Spotify directly autoplays via `spotify:track:<id>:play`.
      *
-     * Tier 1: Live PH + Global Daily Charts (~400 tracks, ~150ms, cached)
-     * Tier 2: Historical PH Spotify Totals Catalog (~6,300+ OPM/Pop/Global tracks, cached 30m)
-     * Tier 3: Clean DuckDuckGo Lite + Spotify oEmbed verification for deep cuts
+     * Speed-first hierarchy:
+     * L0: In-memory resolved track cache (<1ms)
+     * L1: Pre-warmed / parallel PH + Global Daily Top 200 charts (~400 tracks, <2ms when warm)
+     * L2: Cached PH totals catalog (if already in RAM, <2ms)
+     * L3: Fast single-hop DuckDuckGo Lite track-ID lookup (~500-900ms, skips blocking oEmbed round-trip!)
+     * L4: Historical PH Spotify Totals Catalog fallback if DDG Lite is disabled or misses
      */
     suspend fun resolveSpotifyTrack(rawQuery: String): SpotifyTrackMatch? = withContext(Dispatchers.IO) {
         val cleaned = rawQuery.trim().trimEnd('.', '!', '?')
         if (cleaned.isEmpty()) return@withContext null
 
+        val normKey = normalizeTrackText(cleaned)
+        if (normKey.isNotEmpty()) {
+            resolvedTrackCache[normKey]?.let { (ts, cached) ->
+                if ((System.currentTimeMillis() - ts) < RESOLVED_TRACK_TTL_MS) {
+                    return@withContext cached
+                }
+            }
+        }
+
         val (queryTitle, queryArtist) = splitQueryTitleAndArtist(cleaned)
 
-        // Tier 1: Live Top 200 PH + Top 200 Global daily charts (fast ~86KB each, cached)
-        val tier1Candidates = mutableListOf<SpotifyTrackMatch>()
-        for (cc in listOf("ph", "global")) {
-            val snap = getCachedOrFetchDailyFull(cc) ?: continue
+        // L1: PH + Global Daily Top 200 (parallel fetch if cold; <2ms if pre-warmed)
+        val tier1Snapshots = withTimeoutOrNull(2600L) {
+            coroutineScope {
+                val phDef = async { runCatching { getCachedOrFetchDailyFull("ph") }.getOrNull() }
+                val globalDef = async { runCatching { getCachedOrFetchDailyFull("global") }.getOrNull() }
+                listOfNotNull(
+                    phDef.await()?.let { "ph" to it },
+                    globalDef.await()?.let { "global" to it },
+                )
+            }
+        }.orEmpty()
+
+        val tier1Candidates = ArrayList<SpotifyTrackMatch>(400)
+        for ((cc, snap) in tier1Snapshots) {
             snap.entries.forEach { e ->
                 if (e.spotifyTrackId.length == 22) {
                     tier1Candidates.add(
@@ -289,23 +333,49 @@ class MusicChartsClient(
             }
         }
         val bestTier1 = pickBestTrackMatch(queryTitle, queryArtist, cleaned, tier1Candidates)
-        if (bestTier1 != null && bestTier1.second >= 95) {
+        if (bestTier1 != null && bestTier1.second >= 90) {
+            cacheResolvedTrack(normKey, bestTier1.first)
             return@withContext bestTier1.first
         }
 
-        // Tier 2: Extended historical PH Spotify catalog (~6,300+ OPM + Global hits, cached 30m)
-        val totalsCatalog = fetchOrLoadTotalsCatalog()
-        val bestTier2 = pickBestTrackMatch(queryTitle, queryArtist, cleaned, totalsCatalog)
-        val bestKworb = listOfNotNull(bestTier1, bestTier2).maxByOrNull { it.second }
-        if (bestKworb != null && bestKworb.second >= 75) {
-            return@withContext bestKworb.first
+        // L2: Zero-network check against already-warmed totals catalog in RAM
+        val warmTotals = synchronized(catalogLock) {
+            cachedTotalsCatalog?.takeIf { (System.currentTimeMillis() - it.first) < CATALOG_CACHE_TTL_MS }?.second
+        }
+        if (warmTotals != null) {
+            val bestWarm = pickBestTrackMatch(queryTitle, queryArtist, cleaned, warmTotals)
+            if (bestWarm != null && bestWarm.second >= 75) {
+                cacheResolvedTrack(normKey, bestWarm.first)
+                return@withContext bestWarm.first
+            }
         }
 
-        // Tier 3: Public web lookup + official Spotify oEmbed confirmation for rare deep cuts
-        lookupViaDdgAndOembed(cleaned)?.let { return@withContext it }
+        // L3: Fast single-hop DDG Lite track-ID lookup (~500-900ms, ZERO blocking oEmbed or 2MB HTML download!)
+        if (ddgLiteBaseUrl.isNotBlank()) {
+            val ddgHit = withTimeoutOrNull(3000L) { lookupTrackIdViaDdgFast(cleaned) }
+            if (ddgHit != null) {
+                cacheResolvedTrack(normKey, ddgHit)
+                return@withContext ddgHit
+            }
+        }
 
-        // If we had a weaker catalog candidate (e.g. partial title match >= 55), still use it cleanly
-        bestKworb?.takeIf { it.second >= 55 }?.first
+        // L4: Historical PH Spotify catalog fallback (used if DDG misses or is disabled)
+        val totalsCatalog = warmTotals ?: withTimeoutOrNull(4200L) { fetchOrLoadTotalsCatalog() }.orEmpty()
+        val bestTier2 = pickBestTrackMatch(queryTitle, queryArtist, cleaned, totalsCatalog)
+        val bestKworb = listOfNotNull(bestTier1, bestTier2).maxByOrNull { it.second }
+        val finalHit = bestKworb?.takeIf { it.second >= 55 }?.first
+        if (finalHit != null) {
+            cacheResolvedTrack(normKey, finalHit)
+        }
+        finalHit
+    }
+
+    private fun cacheResolvedTrack(normKey: String, match: SpotifyTrackMatch) {
+        if (normKey.isBlank()) return
+        if (resolvedTrackCache.size >= 200) {
+            resolvedTrackCache.keys.firstOrNull()?.let { resolvedTrackCache.remove(it) }
+        }
+        resolvedTrackCache[normKey] = System.currentTimeMillis() to match
     }
 
     private fun getCachedOrFetchDailyFull(countryCode: String): MusicChartSnapshot? {
@@ -375,7 +445,7 @@ class MusicChartsClient(
         return out
     }
 
-    private fun lookupViaDdgAndOembed(query: String): SpotifyTrackMatch? {
+    private fun lookupTrackIdViaDdgFast(query: String): SpotifyTrackMatch? {
         if (ddgLiteBaseUrl.isBlank()) return null
         return runCatching {
             val encoded = java.net.URLEncoder.encode("site:open.spotify.com/track $query", "UTF-8")
@@ -384,24 +454,45 @@ class MusicChartsClient(
                 .header("User-Agent", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
                 .get()
                 .build()
-            val trackId = httpClient.newCall(req).execute().use { resp ->
+            fastLookupHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null
                 val body = resp.body?.string().orEmpty()
-                SPOTIFY_WEB_TRACK_REGEX.find(body)?.groupValues?.getOrNull(1)
-            } ?: return@runCatching null
-
-            // Validate track ID & pull clean title via official public Spotify oEmbed
-            val oembedUrl = "${spotifyOembedBaseUrl.trimEnd('/')}/oembed?url=https://open.spotify.com/track/$trackId"
-            val oeReq = Request.Builder().url(oembedUrl).get().build()
-            val title = httpClient.newCall(oeReq).execute().use { resp ->
-                if (!resp.isSuccessful) return@use query
-                val body = resp.body?.string().orEmpty()
-                runCatching {
-                    json.parseToJsonElement(body).jsonObject["title"]?.jsonPrimitive?.contentOrNull?.trim()
-                }.getOrNull().orEmpty().ifBlank { query }
+                val match = SPOTIFY_WEB_TRACK_REGEX.find(body) ?: return@use null
+                val trackId = match.groupValues.getOrNull(1)?.takeIf { it.length == 22 } ?: return@use null
+                val (parsedTitle, parsedArtist) = extractTitleArtistFromDdg(body, trackId, query)
+                SpotifyTrackMatch(
+                    trackId = trackId,
+                    title = parsedTitle,
+                    artist = parsedArtist,
+                    source = "spotify-fast",
+                )
             }
-            SpotifyTrackMatch(trackId = trackId, title = title, artist = "", source = "spotify-oembed")
         }.getOrNull()
+    }
+
+    private fun extractTitleArtistFromDdg(html: String, trackId: String, fallbackQuery: String): Pair<String, String> {
+        val anchorRegex = Regex(
+            """(?is)<a[^>]*href=["'][^"']*${Regex.escape(trackId)}[^"']*["'][^>]*>(.*?)</a>""",
+        )
+        val rawAnchor = anchorRegex.find(html)?.groupValues?.getOrNull(1)
+            ?.let { HtmlSanitizer.cleanHtml(it) }
+            .orEmpty()
+        if (rawAnchor.isBlank() || rawAnchor.contains("open.spotify.com", ignoreCase = true)) {
+            val (t, a) = splitQueryTitleAndArtist(fallbackQuery)
+            return t.ifBlank { fallbackQuery } to a
+        }
+        // Spotify page titles follow: "<Song> - song and lyrics by <Artist> | Spotify" or "<Song> - <Artist> | Spotify"
+        val clean = rawAnchor.substringBefore(" | Spotify").substringBefore(" - Spotify").trim()
+        val byMatch = Regex("""(?i)^(.+?)\s*-\s*(?:song(?:\s+and\s+lyrics)?\s+by|single\s+by)\s+(.+)$""").find(clean)
+        if (byMatch != null) {
+            return byMatch.groupValues[1].trim() to byMatch.groupValues[2].trim()
+        }
+        val dashParts = clean.split(" - ", limit = 2)
+        return if (dashParts.size == 2) {
+            dashParts[0].trim() to dashParts[1].trim()
+        } else {
+            clean.ifBlank { fallbackQuery } to ""
+        }
     }
 
     private fun parseArtistAndTitleCell(cellHtml: String): Triple<String, String, String> {
@@ -454,8 +545,9 @@ class MusicChartsClient(
         const val DEFAULT_APPLE_MUSIC_BASE_URL = "https://rss.marketingtools.apple.com"
         const val DEFAULT_DDG_LITE_BASE_URL = "https://lite.duckduckgo.com"
         const val DEFAULT_SPOTIFY_OEMBED_BASE_URL = "https://open.spotify.com"
-        private const val CACHE_TTL_MS = 5 * 60 * 1000L
-        private const val CATALOG_CACHE_TTL_MS = 30 * 60 * 1000L
+        private const val CACHE_TTL_MS = 20 * 60 * 1000L
+        private const val CATALOG_CACHE_TTL_MS = 60 * 60 * 1000L
+        private const val RESOLVED_TRACK_TTL_MS = 24 * 60 * 60 * 1000L
 
         private val KWORB_DATE_REGEX = Regex("""Spotify Daily Chart\s*-\s*[^<\-]+-\s*(\d{4}/\d{2}/\d{2})""", RegexOption.IGNORE_CASE)
         private val KWORB_TBODY_REGEX = Regex("""(?is)<table[^>]*id=["']spotifydaily["'][^>]*>.*?<tbody>(.*?)</tbody>""")

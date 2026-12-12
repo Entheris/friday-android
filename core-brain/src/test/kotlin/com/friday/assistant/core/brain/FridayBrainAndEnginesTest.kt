@@ -519,9 +519,11 @@ class FridayBrainAndEnginesTest {
             assertEquals(2, msg.toolTrace.size)
 
             val firstReqBody = server.takeRequest().body.readUtf8()
-            assertTrue("2.5-flash should send thinkingBudget=256", firstReqBody.contains("\"thinkingBudget\":256"))
+            assertTrue("2.5-flash round 1 should send low-latency thinkingBudget=0", firstReqBody.contains("\"thinkingBudget\":0"))
             val retryReqBody = server.takeRequest().body.readUtf8()
             assertFalse("400 retry must omit thinkingConfig", retryReqBody.contains("thinkingConfig"))
+            val round2ReqBody = server.takeRequest().body.readUtf8()
+            assertFalse("Subsequent round must remember thinkingConfig rejection", round2ReqBody.contains("thinkingConfig"))
         } finally {
             server.shutdown()
         }
@@ -626,5 +628,50 @@ class FridayBrainAndEnginesTest {
         assertFalse("Must NOT return an error card after synthesis pass", msg.isError)
         assertTrue("Expected synthesized peak time answer: ${msg.content}", msg.content.contains("10:00 PM"))
         assertEquals(3, msg.toolTrace.size)
+    }
+
+    @Test
+    fun `friday brain fast-finishes single direct action tool without redundant second LLM round-trip`() = runTest {
+        val registry = ToolRegistry()
+        registry.register(
+            ToolSpec(
+                name = ToolNames.PLAY_MUSIC,
+                displayName = "Play Music",
+                description = "Play song",
+                category = "Device",
+                riskLevel = ToolRiskLevel.LOCAL_ACTION,
+                parameters = listOf(ToolParameter("query", "string", "song", required = true)),
+            ),
+        ) { args ->
+            ToolExecutionResult.Success("Now playing \"${args["query"]}\" on Spotify.")
+        }
+
+        var llmCallCount = 0
+        val countingEngine = object : ReasoningEngine {
+            override val providerName = "CountingLLM"
+            override suspend fun generate(request: ReasoningRequest): EngineResponse {
+                llmCallCount++
+                return EngineResponse.ToolCalls(
+                    calls = listOf(ToolCallRequest("c1", ToolNames.PLAY_MUSIC, mapOf("query" to "Mr. Loverman"))),
+                    modelUsed = "gemini/gemini-2.5-flash",
+                )
+            }
+            override suspend fun testConnection() = Result.success("ok")
+            override suspend fun listAvailableModels() = Result.success(emptyList<String>())
+        }
+
+        val brain = FridayBrain(registry, geminiEngine = countingEngine, openAiEngine = countingEngine)
+        // Indirect phrasing that goes to LLM -> calls play_music -> must finish in 1 LLM call, NOT 2!
+        val result = brain.handleUserTurn(
+            userPrompt = "I'm feeling nostalgic tonight, queue something like Mr Loverman",
+            history = emptyList(),
+            memoryFacts = emptyList(),
+            settings = AssistantSettings(providerType = AiProviderType.GEMINI),
+            capabilities = DeviceCapabilities.genericFallback(),
+        )
+        assertTrue(result is BrainTurnResult.Completed)
+        val msg = (result as BrainTurnResult.Completed).assistantMessage
+        assertEquals("Direct device action must finish in 1 LLM round-trip", 1, llmCallCount)
+        assertTrue(msg.content.contains("Mr. Loverman"))
     }
 }

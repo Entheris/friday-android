@@ -36,8 +36,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.PI
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -608,15 +610,75 @@ class VoiceController(
     }
 
     /**
+     * Plays an ultra-short, futuristic synthesized acoustic listening cue (0ms network, zero external assets)
+     * so the user hears immediately when "Hey FRIDAY" wakes up or when the mic opens.
+     * Suspends briefly (~115ms for wake chime, ~65ms for tap cue) so the tone finishes cleanly BEFORE
+     * the microphone recorder opens and never leaks into voice capture.
+     */
+    suspend fun playListeningCue(isWakeChime: Boolean = true) = withContext(Dispatchers.IO) {
+        runCatching {
+            val sampleRate = 24_000
+            val pcm = synthesizeListeningCuePcm(sampleRate = sampleRate, isWakeChime = isWakeChime)
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+            ).coerceAtLeast(pcm.size * 2)
+            val track = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(minBuf)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+            try {
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                val durationMs = (pcm.size * 1000L / sampleRate) + 25L
+                delay(durationMs)
+            } finally {
+                runCatching {
+                    track.stop()
+                    track.release()
+                }
+            }
+        }
+    }
+
+    /**
      * Sub-second on-device/system PCM transcription for Owner Voice Lock on Android 13+ (API 33+).
      * Pipes the exact already-recorded, owner-verified 16 kHz mono PCM directly into Android's
      * SpeechRecognizer via RecognizerIntent.EXTRA_AUDIO_SOURCE — ZERO cloud audio upload and ZERO Gemini timeouts!
-     * Tries on-device recognizer first, automatically falling back to the system SpeechRecognizer if offline packs aren't installed.
      */
     suspend fun transcribePcmLocally(
         pcm16k: ShortArray,
         timeoutMs: Long = 4500L,
-    ): Result<String> {
+    ): Result<String> = transcribePcmHypotheses(
+        pcm16k = pcm16k,
+        timeoutMs = timeoutMs,
+        allowSystemFallback = true,
+    ).map { hyps -> hyps.firstOrNull().orEmpty() }
+
+    /**
+     * Returns up to 5 N-best on-device ASR hypotheses for wake-word matching and spoken commands.
+     * Passing [allowSystemFallback] = false keeps wake-word scanning fast (~300ms) instead of wasting
+     * an extra 450ms retrying a duplicate recognizer on background noise.
+     */
+    suspend fun transcribePcmHypotheses(
+        pcm16k: ShortArray,
+        timeoutMs: Long = 4500L,
+        allowSystemFallback: Boolean = true,
+    ): Result<List<String>> {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             return Result.failure(UnsupportedOperationException("EXTRA_AUDIO_SOURCE requires Android 13+ (API 33)."))
         }
@@ -638,11 +700,11 @@ class VoiceController(
         }
 
         if (hasOnDevice) {
-            val onDeviceRes = runPipeRecognition(pcmBytes, useOnDevice = true, timeoutMs = minOf(timeoutMs, 3200L))
-            if (onDeviceRes.isSuccess && !onDeviceRes.getOrNull().isNullOrBlank()) {
+            val onDeviceRes = runPipeRecognition(pcmBytes, useOnDevice = true, timeoutMs = minOf(timeoutMs, 2800L))
+            if (onDeviceRes.isSuccess && !onDeviceRes.getOrNull().isNullOrEmpty()) {
                 return onDeviceRes
             }
-            if (!hasSystem) return onDeviceRes
+            if (!allowSystemFallback || !hasSystem) return onDeviceRes
             diagnostics.info("VoiceController", "On-device PCM ASR didn't return text (${onDeviceRes.exceptionOrNull()?.message ?: "empty"}); trying system SpeechRecognizer pipe…")
         }
 
@@ -653,9 +715,9 @@ class VoiceController(
         pcmBytes: ByteArray,
         useOnDevice: Boolean,
         timeoutMs: Long,
-    ): Result<String> {
+    ): Result<List<String>> {
         val startMs = System.currentTimeMillis()
-        val deferred = CompletableDeferred<Result<String>>()
+        val deferred = CompletableDeferred<Result<List<String>>>()
         var pipeRead: ParcelFileDescriptor? = null
         var pipeWrite: ParcelFileDescriptor? = null
         var localRecognizer: SpeechRecognizer? = null
@@ -705,19 +767,21 @@ class VoiceController(
                         }
 
                         override fun onResults(results: Bundle?) {
-                            val best = results
+                            val hyps = results
                                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                                ?.firstOrNull()
-                                ?.trim()
+                                ?.map { it.trim() }
+                                ?.filter { it.isNotEmpty() }
+                                ?.distinct()
                                 .orEmpty()
-                                .ifEmpty { latestPartial }
+                                .ifEmpty { listOfNotNull(latestPartial.takeIf { it.isNotEmpty() }) }
+                            val best = hyps.firstOrNull().orEmpty()
                             val elapsed = System.currentTimeMillis() - startMs
                             diagnostics.info(
                                 "VoiceController",
-                                "Local PCM ASR (${if (useOnDevice) "on-device" else "system"}) finished in ${elapsed}ms -> \"${best.take(80)}\"",
+                                "Local PCM ASR (${if (useOnDevice) "on-device" else "system"}) finished in ${elapsed}ms -> \"${best.take(80)}\"${if (hyps.size > 1) " (+${hyps.size - 1} alt)" else ""}",
                             )
                             if (!deferred.isCompleted) {
-                                deferred.complete(Result.success(best))
+                                deferred.complete(Result.success(hyps))
                             }
                         }
 
@@ -725,7 +789,7 @@ class VoiceController(
                             val elapsed = System.currentTimeMillis() - startMs
                             if (latestPartial.length >= 2) {
                                 diagnostics.info("VoiceController", "Local PCM ASR recovered partial in ${elapsed}ms after code=$error")
-                                if (!deferred.isCompleted) deferred.complete(Result.success(latestPartial))
+                                if (!deferred.isCompleted) deferred.complete(Result.success(listOf(latestPartial)))
                                 return
                             }
                             diagnostics.warn("VoiceController", "Local PCM ASR (${if (useOnDevice) "on-device" else "system"}) error=$error after ${elapsed}ms (${mapSpeechError(error)})")
@@ -741,7 +805,7 @@ class VoiceController(
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeRead)
@@ -761,8 +825,8 @@ class VoiceController(
                                 os.write(pcmBytes, off, len)
                                 off += len
                             }
-                            // Append 400ms trailing silence so endpointer commits the final word cleanly
-                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 4 / 10))
+                            // Append 350ms trailing silence so endpointer commits the final word cleanly
+                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 35 / 100))
                             os.flush()
                         }
                     }.onFailure { err ->
@@ -844,21 +908,52 @@ class VoiceController(
         private val WHITESPACE_REGEX = Regex("""\s+""")
 
         /**
-         * Splits longer replies into a fast-starting opening chunk (~120-230 chars at a sentence boundary)
-         * and the remaining body so neural TTS starts speaking within seconds while prefetching the rest.
+         * Generates a crisp, pleasant futuristic listening chime (16-bit mono PCM).
+         * Wake chime: smooth 2-note rising harmonic D5 -> A5 (~115ms).
+         * Tap cue: subtle single soft ping (~60ms).
          */
-        internal fun splitForFastStart(cleanText: String): Pair<String, String> {
-            if (cleanText.length <= 250) return cleanText to ""
-            val window = cleanText.substring(0, minOf(250, cleanText.length))
-            val sentenceEnd = listOf(". ", "! ", "? ").map { window.lastIndexOf(it) }.maxOrNull() ?: -1
-            val splitAt = when {
-                sentenceEnd >= 75 -> sentenceEnd + 1
-                else -> {
-                    val spaceIdx = window.lastIndexOf(' ')
-                    if (spaceIdx >= 110) spaceIdx else -1
+        internal fun synthesizeListeningCuePcm(sampleRate: Int = 24_000, isWakeChime: Boolean = true): ShortArray {
+            if (!isWakeChime) {
+                val len = (sampleRate * 60) / 1000
+                return ShortArray(len) { i ->
+                    val t = i.toDouble() / sampleRate
+                    val env = sin(PI * i / len)
+                    val tone = sin(2.0 * PI * 740.0 * t) * 0.75 + sin(2.0 * PI * 1480.0 * t) * 0.25
+                    (tone * env * 6200.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
             }
-            if (splitAt <= 0 || splitAt >= cleanText.length - 45) return cleanText to ""
+            val note1Len = (sampleRate * 55) / 1000
+            val note2Len = (sampleRate * 70) / 1000
+            val total = note1Len + note2Len
+            return ShortArray(total) { i ->
+                val (localIdx, segLen, freq) = if (i < note1Len) {
+                    Triple(i, note1Len, 587.33) // D5
+                } else {
+                    Triple(i - note1Len, note2Len, 880.0) // A5
+                }
+                val t = localIdx.toDouble() / sampleRate
+                val env = sin(PI * localIdx / segLen)
+                val tone = sin(2.0 * PI * freq * t) * 0.78 + sin(2.0 * PI * (freq * 2.0) * t) * 0.22
+                (tone * env * 8200.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+
+        /**
+         * Splits longer replies into a fast-starting opening chunk (~120-190 chars at a sentence boundary)
+         * and the remaining body so neural TTS starts speaking quickly while prefetching the rest.
+         */
+        internal fun splitForFastStart(cleanText: String): Pair<String, String> {
+            if (cleanText.length <= 190) return cleanText to ""
+            val window = cleanText.substring(0, minOf(190, cleanText.length))
+            val sentenceEnd = listOf(". ", "! ", "? ").map { window.lastIndexOf(it) }.maxOrNull() ?: -1
+            val splitAt = when {
+                sentenceEnd >= 60 -> sentenceEnd + 1
+                else -> {
+                    val spaceIdx = window.lastIndexOf(' ')
+                    if (spaceIdx >= 95) spaceIdx else -1
+                }
+            }
+            if (splitAt <= 0 || splitAt >= cleanText.length - 40) return cleanText to ""
             return cleanText.substring(0, splitAt).trim() to cleanText.substring(splitAt).trim()
         }
 

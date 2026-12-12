@@ -200,7 +200,22 @@ class SecurityPolicyAndParserTest {
         assertEquals(ToolNames.PLAY_MUSIC, playByArtist?.toolName)
         assertEquals("Alice by GDEE", playByArtist?.arguments?.get("query"))
 
-        // Spotify chart questions must still flow to the LLM + music_charts tool, NOT local play_music
+        // Natural polite phrasing & direct song requests bypass LLM latency completely
+        val naturalPlaySong = parser.parse("Can you play me the song Mr lover man")
+        assertEquals(ToolNames.PLAY_MUSIC, naturalPlaySong?.toolName)
+        assertEquals("Mr lover man", naturalPlaySong?.arguments?.get("query"))
+
+        val directPlaySong = parser.parse("Could you please play Multo")
+        assertEquals(ToolNames.PLAY_MUSIC, directPlaySong?.toolName)
+        assertEquals("Multo", directPlaySong?.arguments?.get("query"))
+
+        val politeOpenApp = parser.parse("Could you open Discord for me please?")
+        assertEquals(ToolNames.OPEN_APP, politeOpenApp?.toolName)
+        assertEquals("Discord", politeOpenApp?.arguments?.get("app_name"))
+
+        // Non-music games & Spotify chart questions must NOT be hijacked by local play_music
+        assertNull(parser.parse("play Valorant"))
+        assertNull(parser.parse("play a game of chess"))
         assertNull(parser.parse("whats the top 10 spotify songs in the philippines right now?"))
     }
 }

@@ -589,4 +589,71 @@ class IntegrationsClientsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `music charts client resolves deep cuts via single-hop fast lookup without blocking on oembed or totals and caches repeats`() = runTest {
+        var oembedHits = 0
+        var totalsHits = 0
+        var ddgHits = 0
+        val emptyDaily = """
+            <html><body>
+            <span class="pagetitle">Spotify Daily Chart - Philippines - 2026/12/12</span>
+            <table id="spotifydaily"><tbody>
+            <tr><td>1</td><td>=</td><td><div><a href="../artist/1.html">Cup of Joe</a> - <a href="../track/5tlb0AxuzsMWL2GtEppXGX.html">Multo</a></div></td><td>10</td><td>1</td><td>(x1)</td><td>500,000</td></tr>
+            </tbody></table></body></html>
+        """.trimIndent()
+        val ddgHtml = """
+            <html><body>
+            <a class="result-link" href="https://open.spotify.com/track/60GNcfTVPbKYpdgyYDqUPq">Mr. Loverman - song and lyrics by Ricky Montgomery | Spotify</a>
+            </body></html>
+        """.trimIndent()
+
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                return when {
+                    p.contains("ph_daily.html") || p.contains("global_daily.html") -> MockResponse().setResponseCode(200).setBody(emptyDaily)
+                    p.contains("/lite/") -> {
+                        ddgHits++
+                        MockResponse().setResponseCode(200).setBody(ddgHtml)
+                    }
+                    p.contains("/oembed") -> {
+                        oembedHits++
+                        MockResponse().setResponseCode(200).setBody("""{"title":"Mr. Loverman"}""")
+                    }
+                    p.contains("ph_daily_totals.html") -> {
+                        totalsHits++
+                        MockResponse().setResponseCode(200).setBody("")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        server.start()
+        try {
+            val client = MusicChartsClient(
+                kworbBaseUrl = server.url("/").toString(),
+                ddgLiteBaseUrl = server.url("/").toString(),
+                spotifyOembedBaseUrl = server.url("/").toString(),
+            )
+            client.warmTopCharts()
+
+            val hit = client.resolveSpotifyTrack("Mr Lover Man")
+            assertNotNull(hit)
+            assertEquals("60GNcfTVPbKYpdgyYDqUPq", hit!!.trackId)
+            assertEquals("Mr. Loverman", hit.title)
+            assertEquals("Ricky Montgomery", hit.artist)
+            assertEquals("Must NOT block on extra oEmbed round-trip", 0, oembedHits)
+            assertEquals("Must NOT block on 2MB totals catalog when fast lookup hits", 0, totalsHits)
+            assertEquals(1, ddgHits)
+
+            // Second lookup hits instant L0 RAM cache with ZERO extra network calls
+            val cachedHit = client.resolveSpotifyTrack("Mr Lover Man")
+            assertEquals("60GNcfTVPbKYpdgyYDqUPq", cachedHit?.trackId)
+            assertEquals(1, ddgHits)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

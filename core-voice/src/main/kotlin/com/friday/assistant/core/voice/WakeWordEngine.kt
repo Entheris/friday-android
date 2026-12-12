@@ -9,6 +9,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -100,6 +103,7 @@ object WakeWordMatcher {
     /**
      * Checks whether a locally transcribed speech burst contains the wake phrase (e.g. "Hey FRIDAY",
      * "FRIDAY", "OK FRIDAY") and extracts any trailing one-breath command ("Hey FRIDAY, play Multo").
+     * Iteratively strips repeated wake phrases ("Hey Friday hey Friday" -> empty trailing command -> opens active mic).
      */
     fun extractWakeCommand(
         transcript: String,
@@ -114,16 +118,50 @@ object WakeWordMatcher {
             .filter { it.isNotBlank() }
         val coreWord = phraseTokens.lastOrNull()?.takeIf { it.length >= 4 } ?: "friday"
 
-        // Flexible wake matcher: "hey friday", "ok friday", "hi friday", "friday", "fry day"
+        // Flexible wake matcher: handles natural accents & fast speech ("hey friday", "ok fry day", "hey frida")
+        // while keeping standalone matches strict to "friday"/"fry day"/"fridays" so random words never false-trigger.
         val wakeRegex = if (coreWord == "friday") {
-            Regex("""(?i)\b(?:(?:hey|ok|okay|hi|yo|hello)\s+)?(?:friday|fry\s*day|fridays)\b[\s,.:;!\-]*""")
+            Regex("""(?i)\b(?:(?:hey|ok|okay|hi|yo|hello|a)\s+(?:friday|fry\s*day|fridays|frida|freiday|fraiday)|(?:friday|fry\s*day|fridays))\b[\s,.:;!\-]*""")
         } else {
             Regex("""(?i)\b(?:(?:hey|ok|okay|hi)\s+)?${Regex.escape(coreWord)}\b[\s,.:;!\-]*""")
         }
 
         val match = wakeRegex.find(clean) ?: return false to ""
-        val after = clean.substring(match.range.last + 1).trim()
+        var after = clean.substring(match.range.last + 1).trim()
+
+        // Strip repeated wake phrases ("Hey Friday hey Friday") or bare filler greetings ("Hey Friday, hey")
+        val leadingWakeRegex = Regex("""(?i)^${wakeRegex.pattern}""")
+        var guard = 0
+        while (after.isNotEmpty() && guard < 4) {
+            val stripped = leadingWakeRegex.replace(after, "").trim()
+            if (stripped == after) break
+            after = stripped
+            guard++
+        }
+        val bareFiller = Regex("""(?i)^(?:hey|hi|hello|yo|ok|okay|um|uh|ah|please)[\s,.:;!\-]*$""")
+        if (bareFiller.matches(after)) {
+            after = ""
+        }
         return true to after
+    }
+
+    /**
+     * Scans all N-best speech recognition hypotheses so minor first-hypothesis misrecognitions
+     * ("Hey fried" vs hypothesis #2 "Hey Friday") still trigger reliably.
+     */
+    fun extractWakeCommandFromHypotheses(
+        hypotheses: List<String>,
+        wakePhrase: String = "hey friday",
+    ): Pair<Boolean, String> {
+        var matchedEmpty = false
+        for (h in hypotheses) {
+            val (found, cmd) = extractWakeCommand(h, wakePhrase)
+            if (found) {
+                if (cmd.isNotBlank()) return true to cmd
+                matchedEmpty = true
+            }
+        }
+        return matchedEmpty to ""
     }
 
     private fun trimSilence(samples: ShortArray): ShortArray {
@@ -233,6 +271,9 @@ class WakeWordEngine(
     @Volatile
     private var listeningActive = false
 
+    private val _isListeningForWakeWord = MutableStateFlow(false)
+    val isListeningForWakeWord: StateFlow<Boolean> = _isListeningForWakeWord.asStateFlow()
+
     val isRunning: Boolean
         get() = listeningActive && monitorJob?.isActive == true
 
@@ -244,13 +285,15 @@ class WakeWordEngine(
         requireOwnerVoice: () -> Boolean = { false },
         ownerThresholdProvider: () -> Float = { 0.76f },
         phraseTranscriber: (suspend (ShortArray) -> String?)? = null,
+        phraseHypothesesTranscriber: (suspend (ShortArray) -> List<String>)? = null,
         onSpeakerRejected: (SpeakerVerificationResult) -> Unit = {},
         onWakeWordDetected: (Float, String) -> Unit,
         onError: (String) -> Unit,
     ) {
         stopListeningLoop()
+        val hasPhraseAsr = phraseHypothesesTranscriber != null || phraseTranscriber != null
         val templates = profileStore.loadTemplates()
-        if (phraseTranscriber == null && templates.isEmpty()) {
+        if (!hasPhraseAsr && templates.isEmpty()) {
             onError("Enroll at least one wake-word sample first in Settings -> Wake Word.")
             return
         }
@@ -273,6 +316,7 @@ class WakeWordEngine(
                 )
             }.getOrElse {
                 listeningActive = false
+                _isListeningForWakeWord.value = false
                 onError("Unable to open microphone for wake-word listener: ${it.message}")
                 return@launch
             }
@@ -280,19 +324,20 @@ class WakeWordEngine(
             if (recorder.state != AudioRecord.STATE_INITIALIZED) {
                 recorder.release()
                 listeningActive = false
+                _isListeningForWakeWord.value = false
                 onError("Wake-word AudioRecord could not initialize.")
                 return@launch
             }
 
-            // 2.4s ring buffer captures the ENTIRE "Hey FRIDAY" phrase (or short one-breath command)
-            // instead of firing mid-syllable on a clipped 0.3s "Hey" fragment!
+            // 2.6s ring buffer captures the ENTIRE "Hey FRIDAY" phrase (or short one-breath command)
+            // instead of firing mid-syllable on a clipped 0.3s "Hey" fragment.
             val sampleRate = WakeWordMatcher.SAMPLE_RATE_HZ
-            val ringSize = (sampleRate * 24) / 10 // 2.4s = 38,400 samples
+            val ringSize = (sampleRate * 26) / 10 // 2.6s = 41,600 samples
             val chunk = ShortArray(800) // 50ms chunks
             val ring = ShortArray(ringSize)
             var ringPos = 0
 
-            var noiseFloorRms = 0.010f
+            var noiseFloorRms = 0.008f
             var calibSum = 0.0
             var calibCount = 0
             var inBurst = false
@@ -300,9 +345,11 @@ class WakeWordEngine(
             var lastVoicedMs = 0L
             var voicedChunksInBurst = 0
             var lastTriggerMs = 0L
+            var detectedResult: Pair<Float, String>? = null
 
             try {
                 recorder.startRecording()
+                _isListeningForWakeWord.value = true
                 while (isActive && listeningActive) {
                     val read = recorder.read(chunk, 0, chunk.size)
                     if (read <= 0) continue
@@ -320,23 +367,23 @@ class WakeWordEngine(
                     }
                     val rms = sqrt(sumSq / read).toFloat()
 
-                    // Calibrate ambient noise floor over the first ~300ms (6 chunks)
-                    if (calibCount < 6) {
-                        if (rms < 0.08f) {
+                    // Quick 200ms ambient noise-floor calibration (4 chunks)
+                    if (calibCount < 4) {
+                        if (rms < 0.06f) {
                             calibSum += rms
                             calibCount++
-                            noiseFloorRms = (calibSum / calibCount).toFloat().coerceIn(0.004f, 0.045f)
+                            noiseFloorRms = (calibSum / calibCount).toFloat().coerceIn(0.004f, 0.028f)
                         }
                         continue
                     }
 
                     val now = System.currentTimeMillis()
-                    if (now - lastTriggerMs < 2200L) continue
+                    if (now - lastTriggerMs < 1800L) continue
 
-                    val startGate = maxOf(0.025f, noiseFloorRms * 2.45f)
-                    val holdGate = maxOf(0.018f, noiseFloorRms * 1.65f)
+                    val startGate = maxOf(0.018f, noiseFloorRms * 2.15f)
+                    val holdGate = maxOf(0.013f, noiseFloorRms * 1.45f)
                     val chunkVoiced = if (!inBurst) {
-                        rms >= startGate || (peak > 1450 && rms >= holdGate)
+                        rms >= startGate || (peak > 1150 && rms >= holdGate)
                     } else {
                         rms >= holdGate
                     }
@@ -350,42 +397,54 @@ class WakeWordEngine(
                             voicedChunksInBurst++
                         }
                         lastVoicedMs = now
-                    } else if (!inBurst && rms < noiseFloorRms) {
-                        noiseFloorRms = noiseFloorRms * 0.90f + rms * 0.10f
+                    } else if (!inBurst) {
+                        // Track ambient floor smoothly so transient noise never locks the threshold high
+                        val clampedRms = rms.coerceAtMost(0.028f)
+                        noiseFloorRms = if (clampedRms < noiseFloorRms) {
+                            (noiseFloorRms * 0.85f + clampedRms * 0.15f).coerceIn(0.004f, 0.028f)
+                        } else {
+                            (noiseFloorRms * 0.97f + clampedRms * 0.03f).coerceIn(0.004f, 0.028f)
+                        }
                     }
 
-                    // Wait for the spoken wake phrase to finish (380ms settle or 2.2s max burst)
+                    // Wait for the spoken wake phrase to finish (300ms settle or 2.2s max burst)
                     val burstFinished = inBurst && (
-                        (now - lastVoicedMs >= 380L) ||
+                        (now - lastVoicedMs >= 300L) ||
                             (now - burstStartMs >= 2200L)
                         )
                     if (!burstFinished) continue
 
-                    val hadEnoughSpeech = voicedChunksInBurst >= 4 // >= 200ms voiced
+                    val hadEnoughSpeech = voicedChunksInBurst >= 3 // >= 150ms voiced
                     inBurst = false
                     voicedChunksInBurst = 0
                     if (!hadEnoughSpeech) continue
 
                     // Extract the cleanly completed burst from the ring buffer
-                    val burstMs = (now - burstStartMs + 300L).coerceIn(900L, 2400L)
+                    val burstMs = (now - burstStartMs + 320L).coerceIn(900L, 2600L)
                     val extractLen = ((sampleRate * burstMs) / 1000L).toInt().coerceAtMost(ringSize)
                     val ordered = ShortArray(extractLen) { idx ->
                         val srcIdx = (ringPos - extractLen + idx + ringSize) % ringSize
                         ring[srcIdx]
                     }
                     val trimmed = SpeakerVoiceprintExtractor.trimSilence16k(ordered, maxSeconds = 3)
-                    if (trimmed.size < 3200) continue
+                    if (trimmed.size < 2800) continue
 
                     var matched = false
                     var matchScore = 0f
                     var trailingCommand = ""
 
-                    // Primary on Android 13+: On-device phrase recognition (requires actually hearing "friday" —
-                    // never false-triggers on random knocks/taps/TV noise even if old acoustic templates exist!)
-                    if (phraseTranscriber != null) {
-                        val transcript = runCatching { phraseTranscriber(trimmed) }.getOrNull().orEmpty()
-                        if (transcript.isNotBlank()) {
-                            val (found, afterCmd) = WakeWordMatcher.extractWakeCommand(transcript, wakePhrase)
+                    // Primary on Android 13+: On-device N-best phrase recognition (requires actually hearing "friday" —
+                    // checks all hypotheses for consistent pickup while never false-triggering on knocks/taps!)
+                    if (hasPhraseAsr) {
+                        val hypotheses = runCatching {
+                            when {
+                                phraseHypothesesTranscriber != null -> phraseHypothesesTranscriber(trimmed)
+                                phraseTranscriber != null -> listOfNotNull(phraseTranscriber(trimmed)?.takeIf { it.isNotBlank() })
+                                else -> emptyList()
+                            }
+                        }.getOrDefault(emptyList())
+                        if (hypotheses.isNotEmpty()) {
+                            val (found, afterCmd) = WakeWordMatcher.extractWakeCommandFromHypotheses(hypotheses, wakePhrase)
                             if (found) {
                                 matched = true
                                 matchScore = 0.95f
@@ -409,12 +468,10 @@ class WakeWordEngine(
                         val ownerSamples = ownerSamplesProvider()
                         if (ownerSamples.isNotEmpty()) {
                             val baseThreshold = ownerThresholdProvider()
-                            // Short 2-word "Hey FRIDAY" has much less phoneme variety than 3s enrollment sentences;
-                            // use wake-gate tolerance here, while full command capture verifies at full baseThreshold!
                             val effectiveThreshold = if (trailingCommand.isNotBlank()) {
-                                (baseThreshold - 0.08f).coerceIn(0.62f, 0.72f)
+                                (baseThreshold - 0.10f).coerceIn(0.60f, 0.72f)
                             } else {
-                                (baseThreshold - 0.24f).coerceIn(0.48f, 0.62f)
+                                (baseThreshold - 0.26f).coerceIn(0.46f, 0.60f)
                             }
                             val verification = SpeakerVoiceprintExtractor.verify(
                                 pcmSamples = trimmed,
@@ -431,7 +488,7 @@ class WakeWordEngine(
 
                     lastTriggerMs = now
                     listeningActive = false
-                    onWakeWordDetected(matchScore, trailingCommand)
+                    detectedResult = matchScore to trailingCommand
                     break
                 }
             } catch (_: kotlinx.coroutines.CancellationException) {
@@ -442,14 +499,22 @@ class WakeWordEngine(
                 }
             } finally {
                 listeningActive = false
+                _isListeningForWakeWord.value = false
                 runCatching { recorder.stop() }
                 recorder.release()
+            }
+
+            // CRITICAL: Fire detection callback ONLY AFTER AudioRecord is 100% stopped and released
+            // so the active voice-command recorder never hits Android mic contention!
+            detectedResult?.let { (score, trailingCommand) ->
+                onWakeWordDetected(score, trailingCommand)
             }
         }
     }
 
     fun stopListeningLoop() {
         listeningActive = false
+        _isListeningForWakeWord.value = false
         monitorJob?.cancel()
         monitorJob = null
     }

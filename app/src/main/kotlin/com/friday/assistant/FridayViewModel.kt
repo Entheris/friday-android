@@ -39,8 +39,10 @@ import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
 import com.friday.assistant.feature.integrations.ValorantLiveSnapshot
 import com.friday.assistant.feature.integrations.WeatherReport
 import com.friday.assistant.feature.integrations.WorldMonitorSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import com.friday.assistant.feature.notifications.CapturedNotification
 import com.friday.assistant.feature.notifications.NotificationRepository
 import com.friday.assistant.feature.vision.FridayProjectionService
@@ -89,6 +91,8 @@ data class FridayUiState(
     val availableTtsVoices: List<TtsVoiceOption> = emptyList(),
     val wakeWordTemplates: List<WakeWordTemplate> = emptyList(),
     val isEnrollingWakeWord: Boolean = false,
+    val isWakeWordListening: Boolean = false,
+    val listeningTriggeredByWakeWord: Boolean = false,
     val wakeWordStatus: String = "",
     val ownerVoiceSamples: List<OwnerVoiceprintSample> = emptyList(),
     val isRecordingOwnerVoice: Boolean = false,
@@ -119,6 +123,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private var lastTurnLatencyMs: Long = 0L
     private var sessionVerifiedChecksCount: Int = 0
     private var lastMicStartMs: Long = 0L
+    private var lastCapabilitiesProbeMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
         FridayUiState(
@@ -152,11 +157,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         loadPersistedStore()
         observeReactiveStreams()
 
-        // Silently warm live city weather for the Home Quick-Glance pill when weather is enabled
+        // Silently warm live city weather + Spotify Top 400 charts in parallel so Home pill & music launch are instant
         if (initialSettings.optInWeather) {
-            viewModelScope.launch {
+            viewModelScope.launch(Dispatchers.IO) {
                 container.refreshWeatherDirect(initialSettings.defaultCity)
             }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            container.musicChartsClient.warmTopCharts()
         }
     }
 
@@ -184,6 +192,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         assistantState = nextAssistantState,
                         amplitude = if (pcmRec) container.voiceUtteranceRecorder.amplitude.value else v.amp,
                         liveCaption = if (v.listening && v.partial.isNotBlank()) v.partial else state.liveCaption,
+                        listeningTriggeredByWakeWord = if (nextAssistantState == AssistantState.LISTENING) state.listeningTriggeredByWakeWord else false,
                         availableTtsVoices = v.voices,
                     )
                 }
@@ -195,6 +204,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 ) {
                     maybeStartWakeWordListener()
                 }
+            }
+        }
+
+        viewModelScope.launch {
+            container.wakeWordEngine.isListeningForWakeWord.collect { armed ->
+                _uiState.update { it.copy(isWakeWordListening = armed) }
             }
         }
 
@@ -369,6 +384,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     fun refreshCapabilities() {
         val caps = container.probeCapabilities()
+        lastCapabilitiesProbeMs = System.currentTimeMillis()
         _uiState.update { it.copy(capabilities = caps) }
     }
 
@@ -396,6 +412,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         if (text.isEmpty() && audioClip == null) return
 
         container.voiceController.stopSpeaking()
+        container.wakeWordEngine.stopListeningLoop()
 
         val attachedFrame = _uiState.value.latestVisualFrame
         val attachmentLabel = buildList {
@@ -425,35 +442,48 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         )
 
         viewModelScope.launch {
-            container.eventStore.appendMessage(userMsg)
+            // Instant zero-SQLite-wait UI update + immediate brain launch using in-RAM cached state!
             val currentSessionMsgs = _uiState.value.messages + userMsg
             val sessionTitle = buildSessionTitle(currentSessionMsgs)
-            container.eventStore.upsertChatSession(
-                ChatSessionSummary(
-                    id = sessionId,
-                    title = sessionTitle,
-                    updatedAtMs = userMsg.timestampMs,
-                    messageCount = currentSessionMsgs.size,
-                ),
-            )
-            val refreshedSessions = container.eventStore.listChatSessions(25)
+            val cachedFacts = _uiState.value.memoryFacts
+            val cachedNotes = _uiState.value.notes
+            val cachedCaps = if (System.currentTimeMillis() - lastCapabilitiesProbeMs < 60_000L) {
+                _uiState.value.capabilities
+            } else {
+                container.probeCapabilities().also {
+                    lastCapabilitiesProbeMs = System.currentTimeMillis()
+                }
+            }
+            val settings = container.settingsFlow.value
+            val history = _uiState.value.messages
+            val weatherBrief = _uiState.value.latestWeather?.let {
+                "${String.format("%.0f", it.temperatureC)}°C, ${it.condition}"
+            }
+
             _uiState.update {
                 it.copy(
                     activeSessionId = sessionId,
                     messages = currentSessionMsgs,
-                    chatSessions = refreshedSessions,
                     assistantState = AssistantState.THINKING,
+                    listeningTriggeredByWakeWord = false,
+                    bannerMessage = null,
                     liveCaption = "Thinking...",
                 )
             }
 
-            val caps = container.probeCapabilities()
-            val facts = container.eventStore.listFacts()
-            val notes = container.eventStore.listNotes()
-            val settings = container.settingsFlow.value
-            val history = _uiState.value.messages.dropLast(1)
-            val weatherBrief = _uiState.value.latestWeather?.let {
-                "${String.format("%.0f", it.temperatureC)}°C, ${it.condition}"
+            // Persist user message to encrypted SQLite asynchronously in parallel (never blocks Spotify / AI launch!)
+            val persistUserJob = launch(Dispatchers.IO) {
+                container.eventStore.appendMessage(userMsg)
+                container.eventStore.upsertChatSession(
+                    ChatSessionSummary(
+                        id = sessionId,
+                        title = sessionTitle,
+                        updatedAtMs = userMsg.timestampMs,
+                        messageCount = currentSessionMsgs.size,
+                    ),
+                )
+                val refreshedSessions = container.eventStore.listChatSessions(25)
+                _uiState.update { it.copy(chatSessions = refreshedSessions) }
             }
 
             val turnStartMs = System.currentTimeMillis()
@@ -464,10 +494,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     text
                 },
                 history = history,
-                memoryFacts = facts,
+                memoryFacts = cachedFacts,
                 settings = settings,
-                capabilities = caps,
-                activeNotes = notes,
+                capabilities = cachedCaps,
+                activeNotes = cachedNotes,
                 cachedWeatherBrief = weatherBrief,
                 visualFrame = attachedFrame,
                 audioClip = audioClip,
@@ -479,9 +509,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             if (turnResult is BrainTurnResult.Completed) {
                 sessionVerifiedChecksCount += turnResult.assistantMessage.toolTrace.count { it.status == "OK" || it.status == "CONFIRMED_OK" }
             }
-            refreshTelemetry()
-
+            persistUserJob.join()
             handleBrainResult(turnResult)
+            refreshTelemetry()
         }
     }
 
@@ -533,30 +563,17 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             is BrainTurnResult.Completed -> {
                 val sessionId = _uiState.value.activeSessionId.ifBlank { ChatMessage.DEFAULT_SESSION_ID }
                 val stampedMsg = turnResult.assistantMessage.copy(sessionId = sessionId)
-                container.eventStore.appendMessage(stampedMsg)
                 val allSessionMsgs = _uiState.value.messages + stampedMsg
-                container.eventStore.upsertChatSession(
-                    ChatSessionSummary(
-                        id = sessionId,
-                        title = buildSessionTitle(allSessionMsgs),
-                        updatedAtMs = stampedMsg.timestampMs,
-                        messageCount = allSessionMsgs.size,
-                    ),
-                )
-                val updatedSessions = container.eventStore.listChatSessions(25)
-                val updatedFacts = container.eventStore.listFacts()
-                val updatedNotes = container.eventStore.listNotes()
                 val wantsBriefingScreen = turnResult.uiAction == FridayAppContainer.UI_ACTION_OPEN_WORLD_MONITOR &&
                     _uiState.value.messages.lastOrNull { it.role == MessageRole.USER }?.content?.lowercase().orEmpty().let { q ->
                         q.contains("open world monitor") || q.contains("show world monitor") || q.contains("open briefing")
                     }
+
+                // Render reply card IMMEDIATELY without waiting on SQLite persistence!
                 _uiState.update {
                     it.copy(
                         assistantState = if (stampedMsg.isError) AssistantState.ERROR else AssistantState.IDLE,
                         messages = allSessionMsgs,
-                        chatSessions = updatedSessions,
-                        memoryFacts = updatedFacts,
-                        notes = updatedNotes,
                         liveCaption = stampedMsg.content,
                         selectedTab = if (wantsBriefingScreen) {
                             FridayTab.WORLD_MONITOR
@@ -565,7 +582,45 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         },
                     )
                 }
-                maybeSpeak(stampedMsg.content)
+
+                // Don't talk over freshly launched Spotify / music playback!
+                val launchedMusicSuccessfully = stampedMsg.toolTrace.any {
+                    it.toolName == com.friday.assistant.core.tools.ToolNames.PLAY_MUSIC && it.status == "OK"
+                }
+                if (!launchedMusicSuccessfully) {
+                    maybeSpeak(stampedMsg.content)
+                }
+
+                // Persist reply & refresh facts/notes only when touched (async IO)
+                val touchedStore = stampedMsg.toolTrace.any {
+                    it.toolName in setOf(
+                        com.friday.assistant.core.tools.ToolNames.SAVE_MEMORY,
+                        com.friday.assistant.core.tools.ToolNames.FORGET_MEMORY,
+                        com.friday.assistant.core.tools.ToolNames.WIPE_MEMORY,
+                        com.friday.assistant.core.tools.ToolNames.ADD_NOTE,
+                    )
+                }
+                viewModelScope.launch(Dispatchers.IO) {
+                    container.eventStore.appendMessage(stampedMsg)
+                    container.eventStore.upsertChatSession(
+                        ChatSessionSummary(
+                            id = sessionId,
+                            title = buildSessionTitle(allSessionMsgs),
+                            updatedAtMs = stampedMsg.timestampMs,
+                            messageCount = allSessionMsgs.size,
+                        ),
+                    )
+                    val updatedSessions = container.eventStore.listChatSessions(25)
+                    val updatedFacts = if (touchedStore) container.eventStore.listFacts() else _uiState.value.memoryFacts
+                    val updatedNotes = if (touchedStore) container.eventStore.listNotes() else _uiState.value.notes
+                    _uiState.update {
+                        it.copy(
+                            chatSessions = updatedSessions,
+                            memoryFacts = updatedFacts,
+                            notes = updatedNotes,
+                        )
+                    }
+                }
             }
         }
     }
@@ -573,6 +628,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private fun maybeSpeak(text: String) {
         val s = container.settingsFlow.value
         if (s.voiceEnabled && s.autoSpeakReplies) {
+            container.wakeWordEngine.stopListeningLoop()
             container.voiceController.speak(
                 rawText = text,
                 mode = s.voiceEngineMode,
@@ -582,11 +638,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 elevenLabsVoiceName = s.elevenLabsVoiceName,
                 elevenLabsModelId = s.elevenLabsModelId,
             )
+        } else if (s.wakeWordEnabled && _uiState.value.assistantState == AssistantState.IDLE && !container.wakeWordEngine.isRunning) {
+            maybeStartWakeWordListener()
         }
     }
 
     fun startFreshConversation() {
         container.voiceController.stopSpeaking()
+        container.wakeWordEngine.stopListeningLoop()
         viewModelScope.launch {
             val sessions = container.eventStore.listChatSessions(25)
             val newSessionId = UUID.randomUUID().toString()
@@ -605,6 +664,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun selectChatSession(sessionId: String) {
         if (sessionId == _uiState.value.activeSessionId && _uiState.value.messages.isNotEmpty()) return
         container.voiceController.stopSpeaking()
+        container.wakeWordEngine.stopListeningLoop()
         viewModelScope.launch {
             val msgs = container.eventStore.messagesForSession(sessionId, 80)
             val sessions = container.eventStore.listChatSessions(25)
@@ -694,6 +754,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun onVisualizerTapped(hasAudioPermission: Boolean, requestAudioPermission: () -> Unit) {
         if (container.voiceController.isSpeaking.value) {
             container.voiceController.stopSpeaking()
+        container.wakeWordEngine.stopListeningLoop()
             return
         }
         val now = System.currentTimeMillis()
@@ -716,12 +777,31 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         startVoiceCapture()
     }
 
-    fun startVoiceCapture() {
+    fun startVoiceCapture(fromWakeWord: Boolean = false) {
         // Release wake-word mic cleanly before opening active command recording
         container.wakeWordEngine.stopListeningLoop()
         val settings = container.settingsFlow.value
+        val nick = settings.userNickname.ifBlank { "boss" }
+        val listeningPrompt = if (fromWakeWord) {
+            "Heard \"Hey FRIDAY\" — I'm listening, $nick…"
+        } else {
+            "Listening — speak now…"
+        }
+
         if (!settings.ownerVoiceLockEnabled) {
-            startStandardSpeechRecognition()
+            _uiState.update {
+                it.copy(
+                    selectedTab = FridayTab.HUD,
+                    assistantState = AssistantState.LISTENING,
+                    listeningTriggeredByWakeWord = fromWakeWord,
+                    bannerMessage = null,
+                    liveCaption = listeningPrompt,
+                )
+            }
+            viewModelScope.launch {
+                container.voiceController.playListeningCue(isWakeChime = fromWakeWord)
+                startStandardSpeechRecognition()
+            }
             return
         }
 
@@ -741,159 +821,197 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY)
 
         if (useGeminiDirectAudio) {
-            // Single-pass verified capture: adaptive VAD -> verify owner locally -> sub-second Android 13+ local PCM ASR
+            // Single-pass verified capture: chime -> adaptive VAD -> verify owner locally -> sub-second local PCM ASR
             _uiState.update {
                 it.copy(
+                    selectedTab = FridayTab.HUD,
                     assistantState = AssistantState.LISTENING,
+                    listeningTriggeredByWakeWord = fromWakeWord,
                     bannerMessage = null,
-                    liveCaption = "Listening — speak now…",
+                    liveCaption = listeningPrompt,
                 )
             }
-            container.voiceUtteranceRecorder.recordSpokenCommand { result ->
-                result.fold(
-                    onSuccess = { pcm ->
-                        val verification = SpeakerVoiceprintExtractor.verify(
-                            pcmSamples = pcm,
-                            enrolledSamples = enrolled,
-                            threshold = settings.voiceLockStrictness.threshold,
-                        )
-                        _uiState.update { it.copy(lastVoiceVerification = verification) }
-                        if (!verification.isOwner) {
-                            container.diagnostics.warn("OwnerVoiceLock", "Rejected voice command: ${verification.reason}")
-                            _uiState.update {
-                                it.copy(
-                                    assistantState = AssistantState.ERROR,
-                                    liveCaption = "Voice not recognized as owner. Ignored.",
-                                    bannerMessage = verification.reason,
-                                )
-                            }
-                        } else {
-                            container.diagnostics.info("OwnerVoiceLock", "Verified owner voice: ${verification.reason}")
-                            val scoreFmt = String.format("%.2f", verification.similarityScore)
-                            val rawDurMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
-                            val badge = "Owner-verified voice (${String.format("%.1f", rawDurMs / 1000.0)}s · score $scoreFmt)"
-                            _uiState.update {
-                                it.copy(
-                                    assistantState = AssistantState.THINKING,
-                                    liveCaption = "Owner verified ($scoreFmt) — transcribing…",
-                                )
-                            }
-                            viewModelScope.launch {
-                                val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 11)
-
-                                // FAST PATH (Android 13+ / API 33+): Transcribe the exact owner-verified PCM locally
-                                // via Android SpeechRecognizer EXTRA_AUDIO_SOURCE (~300-600ms, ZERO cloud audio timeout!)
-                                val localAsr = container.voiceController.transcribePcmLocally(trimmed16k, timeoutMs = 4500L)
-                                val localTranscript = localAsr.getOrNull()?.trim().orEmpty()
-                                if (localTranscript.isNotBlank()) {
-                                    container.diagnostics.info("OwnerVoiceLock", "Local fast ASR transcript: \"$localTranscript\"")
-                                    submitUserPrompt(
-                                        rawText = localTranscript,
-                                        audioClip = null,
-                                        voiceVerificationLabel = badge,
+            viewModelScope.launch {
+                container.voiceController.playListeningCue(isWakeChime = fromWakeWord)
+                container.voiceUtteranceRecorder.recordSpokenCommand(
+                    skipTapBlanking = fromWakeWord,
+                    noSpeechTimeoutMs = if (fromWakeWord) 6000L else 5000L,
+                ) { result ->
+                    result.fold(
+                        onSuccess = { pcm ->
+                            val verification = SpeakerVoiceprintExtractor.verify(
+                                pcmSamples = pcm,
+                                enrolledSamples = enrolled,
+                                threshold = settings.voiceLockStrictness.threshold,
+                            )
+                            _uiState.update { it.copy(lastVoiceVerification = verification) }
+                            if (!verification.isOwner) {
+                                container.diagnostics.warn("OwnerVoiceLock", "Rejected voice command: ${verification.reason}")
+                                _uiState.update {
+                                    it.copy(
+                                        assistantState = AssistantState.ERROR,
+                                        listeningTriggeredByWakeWord = false,
+                                        liveCaption = "Voice not recognized as owner. Ignored.",
+                                        bannerMessage = verification.reason,
                                     )
-                                    return@launch
                                 }
+                                scheduleWakeWordRecoveryAfterError()
+                            } else {
+                                container.diagnostics.info("OwnerVoiceLock", "Verified owner voice: ${verification.reason}")
+                                val scoreFmt = String.format("%.2f", verification.similarityScore)
+                                val rawDurMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
+                                val badge = "Owner-verified voice (${String.format("%.1f", rawDurMs / 1000.0)}s · score $scoreFmt)"
+                                _uiState.update {
+                                    it.copy(
+                                        assistantState = AssistantState.THINKING,
+                                        listeningTriggeredByWakeWord = false,
+                                        liveCaption = "Owner verified ($scoreFmt) — transcribing…",
+                                    )
+                                }
+                                viewModelScope.launch {
+                                    val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 11)
 
-                                // Fallback (Android 8-12 or if device ASR doesn't support EXTRA_AUDIO_SOURCE):
-                                // Compact 8kHz trimmed WAV -> fast 12s-bounded Gemini Flash ASR (NEVER cascading 3-min retries!)
-                                val (compactPcm, asrSampleRate) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(trimmed16k)
-                                val compactWav = SpeakerVoiceprintExtractor.encodePcmToWav(compactPcm, asrSampleRate)
-                                container.diagnostics.info(
-                                    "OwnerVoiceLock",
-                                    "Local ASR unavailable (${localAsr.exceptionOrNull()?.message ?: "empty"}); trying fast cloud ASR (${compactWav.size / 1024} KB @ ${asrSampleRate}Hz)",
-                                )
-                                val asrResult = container.geminiEngine.transcribeAudio(compactWav)
-                                asrResult.fold(
-                                    onSuccess = { transcript ->
-                                        if (transcript.isNotBlank()) {
-                                            container.diagnostics.info("OwnerVoiceLock", "Cloud ASR transcript: \"$transcript\"")
-                                            submitUserPrompt(
-                                                rawText = transcript,
-                                                audioClip = null,
-                                                voiceVerificationLabel = badge,
+                                    // FAST PATH (Android 13+ / API 33+): Transcribe the exact owner-verified PCM locally
+                                    // via Android SpeechRecognizer EXTRA_AUDIO_SOURCE (~300-600ms, ZERO cloud audio timeout!)
+                                    val localAsr = container.voiceController.transcribePcmLocally(trimmed16k, timeoutMs = 4500L)
+                                    val localTranscript = localAsr.getOrNull()?.trim().orEmpty()
+                                    if (localTranscript.isNotBlank()) {
+                                        container.diagnostics.info("OwnerVoiceLock", "Local fast ASR transcript: \"$localTranscript\"")
+                                        submitUserPrompt(
+                                            rawText = localTranscript,
+                                            audioClip = null,
+                                            voiceVerificationLabel = badge,
+                                        )
+                                        return@launch
+                                    }
+
+                                    // Fallback (Android 8-12 or if device ASR doesn't support EXTRA_AUDIO_SOURCE):
+                                    // Compact 8kHz trimmed WAV -> fast 12s-bounded Gemini Flash ASR
+                                    val (compactPcm, asrSampleRate) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(trimmed16k)
+                                    val compactWav = SpeakerVoiceprintExtractor.encodePcmToWav(compactPcm, asrSampleRate)
+                                    container.diagnostics.info(
+                                        "OwnerVoiceLock",
+                                        "Local ASR unavailable (${localAsr.exceptionOrNull()?.message ?: "empty"}); trying fast cloud ASR (${compactWav.size / 1024} KB @ ${asrSampleRate}Hz)",
+                                    )
+                                    val asrResult = container.geminiEngine.transcribeAudio(compactWav)
+                                    asrResult.fold(
+                                        onSuccess = { transcript ->
+                                            if (transcript.isNotBlank()) {
+                                                container.diagnostics.info("OwnerVoiceLock", "Cloud ASR transcript: \"$transcript\"")
+                                                submitUserPrompt(
+                                                    rawText = transcript,
+                                                    audioClip = null,
+                                                    voiceVerificationLabel = badge,
+                                                )
+                                            } else {
+                                                container.diagnostics.warn("OwnerVoiceLock", "Verified owner audio contained no intelligible words.")
+                                                _uiState.update {
+                                                    it.copy(
+                                                        assistantState = AssistantState.IDLE,
+                                                        liveCaption = "Owner verified, but didn't catch clear words. Say \"Hey FRIDAY\" or tap mic.",
+                                                        bannerMessage = "No clear speech was detected after voice verification. Try speaking slightly closer to the mic.",
+                                                    )
+                                                }
+                                                maybeStartWakeWordListener()
+                                            }
+                                        },
+                                        onFailure = { asrErr ->
+                                            container.diagnostics.warn(
+                                                "OwnerVoiceLock",
+                                                "Cloud ASR timed out/failed (${asrErr.message}); switching to instant live SpeechRecognizer.",
                                             )
-                                        } else {
-                                            container.diagnostics.warn("OwnerVoiceLock", "Verified owner audio contained no intelligible words.")
                                             _uiState.update {
                                                 it.copy(
                                                     assistantState = AssistantState.IDLE,
-                                                    liveCaption = "Owner verified, but didn't catch clear words. Tap the mic to try again.",
-                                                    bannerMessage = "No clear speech was detected after voice verification. Try speaking slightly closer to the mic.",
+                                                    liveCaption = "Owner verified — voice upload stalled. Tap mic to speak again.",
+                                                    bannerMessage = "Owner voice verified ($scoreFmt), but audio transcription timed out. Tap mic to speak again.",
                                                 )
                                             }
-                                        }
-                                    },
-                                    onFailure = { asrErr ->
-                                        container.diagnostics.warn(
-                                            "OwnerVoiceLock",
-                                            "Cloud ASR timed out/failed (${asrErr.message}); switching to instant live SpeechRecognizer.",
-                                        )
-                                        _uiState.update {
-                                            it.copy(
-                                                assistantState = AssistantState.IDLE,
-                                                liveCaption = "Owner verified — voice upload stalled. Tap mic to speak again.",
-                                                bannerMessage = "Owner voice verified ($scoreFmt), but audio transcription timed out. Tap mic to speak again.",
-                                            )
-                                        }
-                                    },
+                                            maybeStartWakeWordListener()
+                                        },
+                                    )
+                                }
+                            }
+                        },
+                        onFailure = { err ->
+                            _uiState.update {
+                                it.copy(
+                                    assistantState = AssistantState.IDLE,
+                                    listeningTriggeredByWakeWord = false,
+                                    bannerMessage = err.message ?: "Voice recording failed.",
                                 )
                             }
-                        }
-                    },
-                    onFailure = { err ->
-                        _uiState.update {
-                            it.copy(
-                                assistantState = AssistantState.IDLE,
-                                bannerMessage = err.message ?: "Voice recording failed.",
-                            )
-                        }
-                    },
-                )
+                            maybeStartWakeWordListener()
+                        },
+                    )
+                }
             }
         } else {
             // Universal offline / OpenAI-compatible path: 2.2s local speaker check -> unlock SpeechRecognizer ONLY if verified owner
             _uiState.update {
                 it.copy(
+                    selectedTab = FridayTab.HUD,
                     assistantState = AssistantState.LISTENING,
-                    liveCaption = "Owner Voice Check — say \"Hey FRIDAY\" to unlock voice...",
+                    listeningTriggeredByWakeWord = fromWakeWord,
+                    liveCaption = "Owner Voice Check — speak to unlock voice...",
                 )
             }
-            container.voiceUtteranceRecorder.recordFixedWindow(durationMs = 2200L) { result ->
-                result.fold(
-                    onSuccess = { pcm ->
-                        val verification = SpeakerVoiceprintExtractor.verify(
-                            pcmSamples = pcm,
-                            enrolledSamples = enrolled,
-                            threshold = settings.voiceLockStrictness.threshold,
-                        )
-                        _uiState.update { it.copy(lastVoiceVerification = verification) }
-                        if (!verification.isOwner) {
-                            container.diagnostics.warn("OwnerVoiceLock", "Rejected unlock check: ${verification.reason}")
+            viewModelScope.launch {
+                container.voiceController.playListeningCue(isWakeChime = fromWakeWord)
+                container.voiceUtteranceRecorder.recordFixedWindow(durationMs = 2200L) { result ->
+                    result.fold(
+                        onSuccess = { pcm ->
+                            val verification = SpeakerVoiceprintExtractor.verify(
+                                pcmSamples = pcm,
+                                enrolledSamples = enrolled,
+                                threshold = settings.voiceLockStrictness.threshold,
+                            )
+                            _uiState.update { it.copy(lastVoiceVerification = verification) }
+                            if (!verification.isOwner) {
+                                container.diagnostics.warn("OwnerVoiceLock", "Rejected unlock check: ${verification.reason}")
+                                _uiState.update {
+                                    it.copy(
+                                        assistantState = AssistantState.ERROR,
+                                        listeningTriggeredByWakeWord = false,
+                                        liveCaption = "Voice not recognized as owner. Ignored.",
+                                        bannerMessage = verification.reason,
+                                    )
+                                }
+                                scheduleWakeWordRecoveryAfterError()
+                            } else {
+                                container.diagnostics.info("OwnerVoiceLock", "Owner unlocked voice command (${verification.reason})")
+                                _uiState.update {
+                                    it.copy(liveCaption = "Owner verified (${String.format("%.2f", verification.similarityScore)}) — speak your command...")
+                                }
+                                startStandardSpeechRecognition()
+                            }
+                        },
+                        onFailure = { err ->
                             _uiState.update {
                                 it.copy(
-                                    assistantState = AssistantState.ERROR,
-                                    liveCaption = "Voice not recognized as owner. Ignored.",
-                                    bannerMessage = verification.reason,
+                                    assistantState = AssistantState.IDLE,
+                                    listeningTriggeredByWakeWord = false,
+                                    bannerMessage = err.message ?: "Voice verification capture failed.",
                                 )
                             }
-                        } else {
-                            container.diagnostics.info("OwnerVoiceLock", "Owner unlocked voice command (${verification.reason})")
-                            _uiState.update {
-                                it.copy(liveCaption = "Owner verified (${String.format("%.2f", verification.similarityScore)}) — speak your command...")
-                            }
-                            startStandardSpeechRecognition()
-                        }
-                    },
-                    onFailure = { err ->
-                        _uiState.update {
-                            it.copy(
-                                assistantState = AssistantState.IDLE,
-                                bannerMessage = err.message ?: "Voice verification capture failed.",
-                            )
-                        }
-                    },
-                )
+                            maybeStartWakeWordListener()
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private fun scheduleWakeWordRecoveryAfterError() {
+        if (!container.settingsFlow.value.wakeWordEnabled) return
+        viewModelScope.launch {
+            delay(2800L)
+            if (_uiState.value.assistantState == AssistantState.ERROR &&
+                !container.voiceController.isListening.value &&
+                !container.voiceUtteranceRecorder.isRecording.value
+            ) {
+                _uiState.update { it.copy(assistantState = AssistantState.IDLE) }
+                maybeStartWakeWordListener()
             }
         }
     }
@@ -907,9 +1025,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update {
                     it.copy(
                         assistantState = AssistantState.IDLE,
+                        listeningTriggeredByWakeWord = false,
                         bannerMessage = errMsg,
                     )
                 }
+                maybeStartWakeWordListener()
             },
         )
     }
@@ -1089,8 +1209,14 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             ownerSamplesProvider = { container.ownerVoiceprintStore.loadSamples() },
             requireOwnerVoice = { container.settingsFlow.value.ownerVoiceLockEnabled },
             ownerThresholdProvider = { container.settingsFlow.value.voiceLockStrictness.threshold },
-            phraseTranscriber = if (useLocalPhraseAsr) {
-                { pcm -> container.voiceController.transcribePcmLocally(pcm, timeoutMs = 2400L).getOrNull() }
+            phraseHypothesesTranscriber = if (useLocalPhraseAsr) {
+                { pcm ->
+                    container.voiceController.transcribePcmHypotheses(
+                        pcm16k = pcm,
+                        timeoutMs = 2200L,
+                        allowSystemFallback = false,
+                    ).getOrDefault(emptyList())
+                }
             } else {
                 null
             },
@@ -1099,12 +1225,16 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 _uiState.update { it.copy(lastVoiceVerification = rejection) }
             },
             onWakeWordDetected = { score, trailingCommand ->
+                // Note: WakeWordEngine has ALREADY stopped & released AudioRecord cleanly before invoking this!
                 container.diagnostics.info(
                     "WakeWord",
                     "Wake-word matched (score=${String.format("%.2f", score)}, oneBreathCmd='${trailingCommand.take(40)}')",
                 )
-                container.wakeWordEngine.stopListeningLoop()
                 if (trailingCommand.isNotBlank()) {
+                    _uiState.update { it.copy(selectedTab = FridayTab.HUD) }
+                    viewModelScope.launch {
+                        container.voiceController.playListeningCue(isWakeChime = true)
+                    }
                     submitUserPrompt(
                         rawText = trailingCommand,
                         audioClip = null,
@@ -1112,7 +1242,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     )
                 } else {
                     lastMicStartMs = System.currentTimeMillis()
-                    startVoiceCapture()
+                    startVoiceCapture(fromWakeWord = true)
                 }
             },
             onError = { err ->

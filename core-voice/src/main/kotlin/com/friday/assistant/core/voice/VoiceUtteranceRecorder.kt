@@ -70,13 +70,17 @@ class VoiceUtteranceRecorder {
 
     /**
      * Records a full spoken command with adaptive ambient noise-floor VAD:
-     * stops cleanly ~1.45s after the user finishes speaking (giving comfortable mid-sentence breathing room
-     * while resisting room fan/AC hum), or immediately when user taps Stop [stopEarly].
+     * stops cleanly ~1.15s after the user finishes speaking (comfortable mid-sentence room
+     * while staying snappy), or immediately when user taps Stop [stopEarly].
+     * When [skipTapBlanking] is true (e.g. triggered by "Hey FRIDAY" wake word), capture begins immediately
+     * without discarding the initial 220ms screen-tap window.
      */
     @SuppressLint("MissingPermission")
     fun recordSpokenCommand(
         maxDurationMs: Long = 12_000L,
-        silenceHoldMs: Long = 1450L,
+        silenceHoldMs: Long = 1150L,
+        skipTapBlanking: Boolean = false,
+        noSpeechTimeoutMs: Long = 5200L,
         onComplete: (Result<ShortArray>) -> Unit,
     ) {
         cancel()
@@ -87,6 +91,8 @@ class VoiceUtteranceRecorder {
                 maxDurationMs = maxDurationMs,
                 useVadAutoStop = true,
                 silenceHoldMs = silenceHoldMs,
+                skipTapBlanking = skipTapBlanking,
+                noSpeechTimeoutMs = noSpeechTimeoutMs,
             )
             _isRecording.value = false
             _amplitude.value = 0f
@@ -99,6 +105,8 @@ class VoiceUtteranceRecorder {
         maxDurationMs: Long,
         useVadAutoStop: Boolean,
         silenceHoldMs: Long,
+        skipTapBlanking: Boolean = false,
+        noSpeechTimeoutMs: Long = 5200L,
     ): Result<ShortArray> = runCatching {
         val sampleRate = SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
         val maxSamples = ((sampleRate * maxDurationMs) / 1000L).toInt()
@@ -123,11 +131,11 @@ class VoiceUtteranceRecorder {
         val collected = ShortArray(maxSamples)
         var offset = 0
         val chunk = ShortArray(800) // 50ms chunks
-        val tapBlankingSamples = (sampleRate * 220L / 1000L).toInt() // Discard initial 220ms finger-tap glass thud
+        val tapBlankingSamples = if (skipTapBlanking) 0 else (sampleRate * 200L / 1000L).toInt()
         var discardedWarmup = 0
         var noiseCalibSum = 0.0
         var noiseCalibCount = 0
-        var noiseFloorRms = 0.010f
+        var noiseFloorRms = 0.009f
         var consecutiveVoicedChunks = 0
         var speechDetected = false
         var lastSpeechMs = System.currentTimeMillis()
@@ -174,10 +182,10 @@ class VoiceUtteranceRecorder {
 
                 val now = System.currentTimeMillis()
                 // Adaptive hysteresis thresholds: prevents fan/AC background hum from holding VAD open for 10s
-                val speechStartRms = maxOf(0.024f, noiseFloorRms * 2.35f)
-                val speechHoldRms = maxOf(0.017f, noiseFloorRms * 1.65f)
+                val speechStartRms = maxOf(0.020f, noiseFloorRms * 2.25f)
+                val speechHoldRms = maxOf(0.014f, noiseFloorRms * 1.55f)
                 val chunkHasVoice = if (!speechDetected) {
-                    rms >= speechStartRms || (peak > 1400 && rms >= speechHoldRms)
+                    rms >= speechStartRms || (peak > 1250 && rms >= speechHoldRms)
                 } else {
                     rms >= speechHoldRms
                 }
@@ -197,11 +205,11 @@ class VoiceUtteranceRecorder {
                 }
 
                 if (useVadAutoStop) {
-                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 950L)) {
+                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 850L)) {
                         break
                     }
-                    if (!speechDetected && (now - startMs >= 4500L)) {
-                        throw IllegalStateException("No speech detected. Tap the mic and speak clearly.")
+                    if (!speechDetected && (now - startMs >= noSpeechTimeoutMs)) {
+                        throw IllegalStateException("No speech detected. Say \"Hey FRIDAY\" or tap the mic and speak clearly.")
                     }
                 }
             }

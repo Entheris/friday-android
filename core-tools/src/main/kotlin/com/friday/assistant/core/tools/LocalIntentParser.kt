@@ -13,7 +13,15 @@ data class ParsedLocalIntent(
 class LocalIntentParser {
 
     fun parse(input: String): ParsedLocalIntent? {
-        val raw = WAKE_PREFIX_REGEX.replace(input.trim(), "").trim()
+        var raw = WAKE_PREFIX_REGEX.replace(input.trim(), "").trim()
+        // Strip natural conversational politeness prefixes ("Can you please ...", "Could you ...")
+        var stripGuard = 0
+        while (raw.isNotEmpty() && stripGuard < 3) {
+            val next = POLITE_PREFIX_REGEX.replace(raw, "").trim()
+            if (next == raw) break
+            raw = next
+            stripGuard++
+        }
         if (raw.isEmpty()) return null
         val lower = raw.lowercase()
         val lowerNoPunct = lower.trimEnd('.', '?', '!', ',')
@@ -161,9 +169,9 @@ class LocalIntentParser {
             )
         }
 
-        // 8b. Play music: "play Multo on Spotify", "play Alice by GDEE", "play song Summer Crush"
+        // 8b. Play music: "play Multo on Spotify", "can you play me the song Mr lover man", "play Alice by GDEE", "play Multo"
         PLAY_MUSIC_ON_APP_REGEX.find(raw)?.let { match ->
-            val song = match.groupValues[1].trim().trimEnd('.', '?', '!')
+            val song = cleanMusicQuery(match.groupValues[1])
             val app = match.groupValues[2].trim().trimEnd('.', '?', '!')
             if (song.isNotEmpty()) {
                 return ParsedLocalIntent(
@@ -178,7 +186,7 @@ class LocalIntentParser {
         }
         PLAY_MUSIC_BY_ARTIST_REGEX.find(raw)?.let { match ->
             val rawQuery = match.groupValues[1].ifBlank { match.groupValues.getOrNull(2).orEmpty() }
-            val query = rawQuery.trim().trimEnd('.', '?', '!')
+            val query = cleanMusicQuery(rawQuery)
             if (query.isNotEmpty()) {
                 return ParsedLocalIntent(
                     toolName = ToolNames.PLAY_MUSIC,
@@ -187,8 +195,28 @@ class LocalIntentParser {
                 )
             }
         }
+        PLAY_MUSIC_DIRECT_REGEX.find(raw)?.let { match ->
+            val candidate = cleanMusicQuery(match.groupValues[1])
+            val candLower = candidate.lowercase()
+            val words = candLower.split(Regex("""\s+""")).filter { it.isNotBlank() }
+            val isNonMusicTarget = candLower.isEmpty() ||
+                words.size > 7 ||
+                NON_MUSIC_PLAY_TARGETS.any { candLower == it || candLower.startsWith("$it ") } ||
+                candLower.startsWith("a game") ||
+                candLower.startsWith("some game") ||
+                candLower.startsWith("with ") ||
+                candLower.contains("video") ||
+                candLower.contains("trailer")
+            if (!isNonMusicTarget) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.PLAY_MUSIC,
+                    arguments = mapOf("query" to candidate),
+                    confidenceReason = "Deterministic direct music play command",
+                )
+            }
+        }
 
-        // 9. Open app: "open spotify", "launch youtube", "open spotify please"
+        // 9. Open app: "open spotify", "can you launch youtube", "open up discord please"
         OPEN_APP_REGEX.find(raw.trimEnd('.', '?', '!'))?.let { match ->
             val appName = OPEN_APP_TRAILING_NOISE.replace(match.groupValues[1].trim(), "").trim()
             if (appName.isNotEmpty() && !appName.equals("world monitor", ignoreCase = true)) {
@@ -244,17 +272,39 @@ class LocalIntentParser {
         return null
     }
 
+    private fun cleanMusicQuery(raw: String): String = PLAY_TRAILING_NOISE
+        .replace(raw.trim().trimEnd('.', '?', '!', ','), "")
+        .trim()
+
     companion object {
         private val WAKE_PREFIX_REGEX = Regex("""(?i)^(?:hey\s+|ok\s+|okay\s+|hi\s+)?friday\s*[,:;\-!\s]+""")
+        private val POLITE_PREFIX_REGEX = Regex(
+            """(?i)^(?:(?:can|could|would|will)\s+you\s+|please\s+|kindly\s+|go\s+ahead\s+and\s+|help\s+me\s+)""",
+        )
         private val TIMER_REGEX = Regex("""(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|labeled)\s+(.+))?""")
         private val ALARM_REGEX = Regex("""(?:set\s+(?:an\s+)?alarm\s+(?:for\s+)?|wake\s+me\s+(?:up\s+)?at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
         private val REMEMBER_REGEX = Regex("""(?i)^remember\s+(?:that\s+)?(.+)$""")
         private val FORGET_REGEX = Regex("""(?i)^forget\s+(?:about\s+)?(.+)$""")
         private val NOTE_REGEX = Regex("""(?i)^(?:add\s+a?\s*note|take\s+a?\s*note|note\s+down|remind\s+me\s+to)\s*[,:;\-\.]*\s*(.+)$""")
         private val CALC_REGEX = Regex("""^(?:calculate|compute|what\s+is|eval)\s+([0-9+\-*/().\s]+)\??$""")
-        private val PLAY_MUSIC_ON_APP_REGEX = Regex("""(?i)^play\s+(?:the\s+song\s+|song\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|youtube\s+music|yt\s+music|apple\s+music|music)[\s.!?]*$""")
-        private val PLAY_MUSIC_BY_ARTIST_REGEX = Regex("""(?i)^play\s+(?:(?:the\s+song|song|music)\s+([A-Za-z0-9\s'",&\-]+)|([A-Za-z0-9\s'",&\-]{2,44}\s+by\s+[A-Za-z0-9\s'",&\-]{2,36}))[\s.!?]*$""")
-        private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,36})$""")
+        private val PLAY_MUSIC_ON_APP_REGEX = Regex(
+            """(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|a\s+song\s+|song\s+|the\s+track\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|youtube\s+music|yt\s+music|apple\s+music|music)(?:\s+(?:please|now|for\s+me|po))*[\s.!?]*$""",
+        )
+        private val PLAY_MUSIC_BY_ARTIST_REGEX = Regex(
+            """(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([A-Za-z0-9\s'",&.\-]+)|([A-Za-z0-9\s'",&.\-]{2,44}\s+by\s+[A-Za-z0-9\s'",&.\-]{2,36}))[\s.!?]*$""",
+        )
+        private val PLAY_MUSIC_DIRECT_REGEX = Regex(
+            """(?i)^(?:play|put\s+on)\s+(?:me\s+)?([A-Za-z0-9][A-Za-z0-9\s'",&.\-]{1,46})[\s.!?]*$""",
+        )
+        private val PLAY_TRAILING_NOISE = Regex("""(?i)(?:\s+(?:please|for\s+me|right\s+now|now|po))+\s*$""")
+        private val NON_MUSIC_PLAY_TARGETS = setOf(
+            "valorant", "dota", "dota 2", "league", "league of legends", "lol", "cs2", "csgo",
+            "counter strike", "minecraft", "roblox", "genshin", "mobile legends", "mlbb", "cod",
+            "call of duty", "fortnite", "apex", "overwatch", "chess", "poker", "basketball",
+            "football", "soccer", "tennis", "piano", "guitar", "drums", "violin", "games", "game",
+            "the game", "it", "this", "that", "something", "anything", "youtube", "netflix",
+        )
+        private val OPEN_APP_REGEX = Regex("""(?i)^(?:open(?:\s+up)?|launch)\s+([A-Za-z0-9\s._+\-]{2,36})$""")
         private val OPEN_APP_TRAILING_NOISE = Regex("""(?i)(?:\s+(?:app|please|for\s+me|now|po))+\s*$""")
         private val WEATHER_REGEX = Regex("""(?i)^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:in|for|at)\s+([A-Za-z\s,\-]{2,48}))?\??$""")
         private val WEATHER_TRAILING_NOISE = Regex(

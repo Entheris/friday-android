@@ -26,6 +26,8 @@ import java.time.format.DateTimeFormatter
  */
 class AndroidDeviceActions(private val context: Context) {
     private var torchEnabled = false
+    private val appCacheLock = Any()
+    private var cachedLauncherApps: Pair<Long, List<Pair<String, String>>>? = null
 
     fun setTimer(seconds: Int, label: String?): Result<String> = runCatching {
         require(seconds in 1..86400) { "Timer duration must be between 1 second and 24 hours." }
@@ -96,23 +98,41 @@ class AndroidDeviceActions(private val context: Context) {
             }
         }
 
-        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(mainIntent, 0)
-        val match = apps.firstOrNull {
-            it.loadLabel(pm).toString().equals(normalizedQuery, ignoreCase = true)
-        } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().lowercase().startsWith(normalizedQuery)
-        } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().lowercase().contains(normalizedQuery)
+        val indexedApps = getCachedLauncherApps(pm)
+        val match = indexedApps.firstOrNull { (label, _) ->
+            label.equals(normalizedQuery, ignoreCase = true)
+        } ?: indexedApps.firstOrNull { (label, _) ->
+            label.lowercase().startsWith(normalizedQuery)
+        } ?: indexedApps.firstOrNull { (label, _) ->
+            label.lowercase().contains(normalizedQuery)
         } ?: throw IllegalStateException("Couldn't find an installed app matching '$rawClean'.")
 
-        val pkg = match.activityInfo.packageName
+        val (matchedLabel, pkg) = match
         val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        } ?: throw IllegalStateException("App '${match.loadLabel(pm)}' has no launchable activity.")
+        } ?: throw IllegalStateException("App '$matchedLabel' has no launchable activity.")
 
         context.startActivity(launch)
-        "Launching ${match.loadLabel(pm)}."
+        "Launching $matchedLabel."
+    }
+
+    private fun getCachedLauncherApps(pm: android.content.pm.PackageManager): List<Pair<String, String>> {
+        val now = System.currentTimeMillis()
+        synchronized(appCacheLock) {
+            cachedLauncherApps?.let { (ts, apps) ->
+                if ((now - ts) < LAUNCHER_CACHE_TTL_MS) return apps
+            }
+        }
+        val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
+        val built = pm.queryIntentActivities(mainIntent, 0).mapNotNull { ri ->
+            val pkg = ri.activityInfo?.packageName ?: return@mapNotNull null
+            val label = ri.loadLabel(pm)?.toString()?.trim().orEmpty()
+            if (label.isEmpty()) null else (label to pkg)
+        }
+        synchronized(appCacheLock) {
+            cachedLauncherApps = now to built
+        }
+        return built
     }
 
     fun playMusic(
@@ -297,6 +317,8 @@ class AndroidDeviceActions(private val context: Context) {
     }
 
     companion object {
+        private const val LAUNCHER_CACHE_TTL_MS = 5 * 60 * 1000L
+
         private val APP_ALIASES = mapOf(
             "yt" to "youtube",
             "ig" to "instagram",
@@ -304,10 +326,14 @@ class AndroidDeviceActions(private val context: Context) {
             "fb" to "facebook",
             "msg" to "messenger",
             "wa" to "whatsapp",
+            "tg" to "telegram",
             "yt music" to "youtube music",
             "gmaps" to "maps",
             "google maps" to "maps",
             "calc" to "calculator",
+            "twitter" to "x",
+            "tt" to "tiktok",
+            "paymaya" to "maya",
         )
 
         private val DIRECT_PACKAGES = mapOf(
@@ -316,9 +342,25 @@ class AndroidDeviceActions(private val context: Context) {
             "youtube" to "com.google.android.youtube",
             "chrome" to "com.android.chrome",
             "instagram" to "com.instagram.android",
+            "facebook" to "com.facebook.katana",
             "messenger" to "com.facebook.orca",
+            "whatsapp" to "com.whatsapp",
+            "viber" to "com.viber.voip",
+            "telegram" to "org.telegram.messenger",
+            "tiktok" to "com.zhiliaoapp.musically",
             "discord" to "com.discord",
             "twitch" to "tv.twitch.android.app",
+            "netflix" to "com.netflix.mediaclient",
+            "reddit" to "com.reddit.frontpage",
+            "x" to "com.twitter.android",
+            "gmail" to "com.google.android.gm",
+            "maps" to "com.google.android.apps.maps",
+            "gcash" to "com.globe.gcash.android",
+            "maya" to "com.paymaya",
+            "grab" to "com.grabtaxi.passenger",
+            "shopee" to "com.shopee.ph",
+            "lazada" to "com.lazada.android",
+            "steam" to "com.valvesoftware.android.steam.community",
         )
     }
 

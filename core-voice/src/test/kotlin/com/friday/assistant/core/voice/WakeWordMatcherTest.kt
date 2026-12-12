@@ -44,6 +44,29 @@ class WakeWordMatcherTest {
 
         val (m4, _) = WakeWordMatcher.extractWakeCommand("Let's grab coffee tomorrow afternoon")
         assertFalse(m4)
+
+        // Repeated wake phrase ("Hey Friday hey Friday") must open active listening, NOT send "hey Friday" to LLM
+        val (m5, cmd5) = WakeWordMatcher.extractWakeCommand("Hey Friday hey Friday")
+        assertTrue(m5)
+        assertTrue("Expected empty trailing command on repeated wake phrase, got: '$cmd5'", cmd5.isEmpty())
+
+        val (m6, cmd6) = WakeWordMatcher.extractWakeCommand("Hey Friday, hey")
+        assertTrue(m6)
+        assertTrue(cmd6.isEmpty())
+
+        // Multi-hypothesis N-best matching recovers when hypothesis #1 slightly mishears "Friday"
+        val (m7, cmd7) = WakeWordMatcher.extractWakeCommandFromHypotheses(
+            listOf("Hey fried play Multo", "Hey Friday, play Multo on Spotify"),
+        )
+        assertTrue(m7)
+        assertTrue("Expected extracted N-best command, got: '$cmd7'", cmd7 == "play Multo on Spotify")
+
+        // Listening chime synthesizer produces clean non-empty bounded PCM
+        val wakePcm = VoiceController.synthesizeListeningCuePcm(isWakeChime = true)
+        val tapPcm = VoiceController.synthesizeListeningCuePcm(isWakeChime = false)
+        assertTrue(wakePcm.size > 2000)
+        assertTrue(tapPcm.size > 1000)
+        assertTrue(wakePcm.any { it != 0.toShort() })
     }
 
     private fun synthesizePhraseSignal(freqHz: Double, amp: Double): ShortArray {
