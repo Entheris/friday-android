@@ -130,24 +130,34 @@ fun FridayVisualizer(
     val ambientGlow by animateColorAsState(FridayColors.AmbientGlow, tween(450), label = "c_glow")
     val coreSurface by animateColorAsState(FridayColors.HudSurface, tween(450), label = "c_surf")
 
-    val primaryColor = when (state) {
-        AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
-        AssistantState.ERROR -> FridayColors.Crimson
-        AssistantState.LISTENING -> accentSoft
-        else -> accent
-    }
-    val secondaryColor = when (state) {
-        AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber.copy(alpha = 0.7f)
-        AssistantState.ERROR -> FridayColors.Crimson.copy(alpha = 0.7f)
-        else -> accentSecondary
-    }
+    val isListening = state == AssistantState.LISTENING
+    val primaryColor by animateColorAsState(
+        targetValue = when (state) {
+            AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
+            AssistantState.ERROR -> FridayColors.Crimson
+            AssistantState.LISTENING -> FridayColors.Emerald
+            else -> accent
+        },
+        animationSpec = tween(220),
+        label = "core_primary",
+    )
+    val secondaryColor by animateColorAsState(
+        targetValue = when (state) {
+            AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber.copy(alpha = 0.7f)
+            AssistantState.ERROR -> FridayColors.Crimson.copy(alpha = 0.7f)
+            AssistantState.LISTENING -> Color(0xFF38BDF8)
+            else -> accentSecondary
+        },
+        animationSpec = tween(220),
+        label = "core_secondary",
+    )
 
     // Hoisted color lists so Canvas.onDraw doesn't re-allocate Lists every frame
-    val auraColors = remember(primaryColor, ambientGlow, secondaryColor, isActiveState) {
+    val auraColors = remember(primaryColor, ambientGlow, secondaryColor, isActiveState, isListening) {
         listOf(
-            primaryColor.copy(alpha = if (isActiveState) 0.40f else 0.24f),
-            ambientGlow.copy(alpha = if (isActiveState) 0.20f else 0.11f),
-            secondaryColor.copy(alpha = 0.05f),
+            primaryColor.copy(alpha = if (isListening) 0.56f else if (isActiveState) 0.40f else 0.24f),
+            (if (isListening) secondaryColor else ambientGlow).copy(alpha = if (isListening) 0.28f else if (isActiveState) 0.20f else 0.11f),
+            secondaryColor.copy(alpha = 0.06f),
             Color.Transparent,
         )
     }
@@ -209,13 +219,13 @@ fun FridayVisualizer(
             val outerOrbitDeg = (clockSec * 30f) % 360f
             val innerOrbitDeg = 360f - ((clockSec * 50f) % 360f)
             val fastScanDeg = (clockSec * 163.6f) % 360f
-            val pulseWave = (clockSec / 2.0f) % 1f
+            val pulseWave = (clockSec / if (isListening) 1.30f else 2.0f) % 1f
 
             val breathe = ((sin(phase) + 1f) * 0.5f)
             val isActive = state != AssistantState.IDLE
 
             // 1. Deep multi-stop holographic nebula aura
-            val auraRadius = dim * (0.49f + smoothAmp * 0.08f + breathe * 0.028f)
+            val auraRadius = dim * (0.49f + smoothAmp * 0.09f + breathe * 0.028f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = auraColors,
@@ -226,17 +236,19 @@ fun FridayVisualizer(
                 center = center,
             )
 
-            // 2. Concentric expanding radar/acoustic pulse rings during active states
+            // 2. Concentric expanding radar/acoustic pulse rings during active states (3 vivid sonar waves while LISTENING!)
             if (isActive) {
-                for (waveIdx in 0..1) {
-                    val progress = (pulseWave + waveIdx * 0.5f) % 1f
-                    val ringRadius = dim * (0.31f + progress * 0.19f)
-                    val ringAlpha = (1f - progress) * (0.32f + smoothAmp * 0.28f)
+                val waveCount = if (isListening) 3 else 2
+                for (waveIdx in 0 until waveCount) {
+                    val progress = (pulseWave + waveIdx.toFloat() / waveCount) % 1f
+                    val ringRadius = dim * (0.29f + progress * 0.22f)
+                    val baseAlpha = if (isListening) (0.58f + smoothAmp * 0.34f) else (0.32f + smoothAmp * 0.28f)
+                    val ringAlpha = (1f - progress) * baseAlpha
                     drawCircle(
-                        color = primaryColor.copy(alpha = ringAlpha.coerceIn(0f, 0.55f)),
+                        color = primaryColor.copy(alpha = ringAlpha.coerceIn(0f, 0.78f)),
                         radius = ringRadius,
                         center = center,
-                        style = Stroke(width = (1.6f - progress * 0.8f).dp.toPx()),
+                        style = Stroke(width = ((if (isListening) 2.5f else 1.6f) - progress * 1.1f).dp.toPx()),
                     )
                 }
             }

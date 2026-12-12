@@ -69,13 +69,14 @@ class VoiceUtteranceRecorder {
     }
 
     /**
-     * Records a full spoken command with automatic end-of-speech VAD (stops ~1.25s after user stops speaking,
-     * or immediately when user calls [stopEarly], or at [maxDurationMs]).
+     * Records a full spoken command with adaptive ambient noise-floor VAD:
+     * stops cleanly ~0.9s after the user finishes speaking (even with room fan/AC hum),
+     * or immediately when user calls [stopEarly], or at [maxDurationMs].
      */
     @SuppressLint("MissingPermission")
     fun recordSpokenCommand(
-        maxDurationMs: Long = 10_000L,
-        silenceHoldMs: Long = 1250L,
+        maxDurationMs: Long = 8_000L,
+        silenceHoldMs: Long = 900L,
         onComplete: (Result<ShortArray>) -> Unit,
     ) {
         cancel()
@@ -122,8 +123,11 @@ class VoiceUtteranceRecorder {
         val collected = ShortArray(maxSamples)
         var offset = 0
         val chunk = ShortArray(800) // 50ms chunks
-        val tapBlankingSamples = (sampleRate * 200L / 1000L).toInt() // Discard initial 200ms finger-tap glass thud
+        val tapBlankingSamples = (sampleRate * 220L / 1000L).toInt() // Discard initial 220ms finger-tap glass thud
         var discardedWarmup = 0
+        var noiseCalibSum = 0.0
+        var noiseCalibCount = 0
+        var noiseFloorRms = 0.010f
         var consecutiveVoicedChunks = 0
         var speechDetected = false
         var lastSpeechMs = System.currentTimeMillis()
@@ -136,16 +140,7 @@ class VoiceUtteranceRecorder {
                 val read = recorder.read(chunk, 0, toRead)
                 if (read <= 0) break
 
-                // Ignore the initial ~200ms after tapping the orb so the finger-tap impact on the screen
-                // doesn't corrupt speaker verification or falsely trigger end-of-speech VAD.
-                if (discardedWarmup < tapBlankingSamples) {
-                    discardedWarmup += read
-                    continue
-                }
-
-                System.arraycopy(chunk, 0, collected, offset, read)
-                offset += read
-
+                // Compute chunk RMS & peak first
                 var sumSq = 0.0
                 var peak = 0
                 for (i in 0 until read) {
@@ -156,27 +151,57 @@ class VoiceUtteranceRecorder {
                     sumSq += n * n
                 }
                 val rms = sqrt(sumSq / read).toFloat()
-                _amplitude.value = (rms * 5.5f).coerceIn(0.06f, 1f)
+
+                // Discard the initial ~220ms after tapping the orb (screen tap thud) while sampling
+                // the room's ambient noise floor (fan/AC/PC hum) on the trailing warmup chunks.
+                if (discardedWarmup < tapBlankingSamples) {
+                    discardedWarmup += read
+                    if (discardedWarmup >= (sampleRate * 100L / 1000L) && rms < 0.08f) {
+                        noiseCalibSum += rms
+                        noiseCalibCount++
+                        noiseFloorRms = (noiseCalibSum / noiseCalibCount).toFloat().coerceIn(0.004f, 0.045f)
+                    }
+                    _amplitude.value = 0.14f
+                    continue
+                }
+
+                System.arraycopy(chunk, 0, collected, offset, read)
+                offset += read
+
+                // Visual amplitude normalized above ambient floor so the waveform dances crisply to speech
+                val aboveFloor = (rms - noiseFloorRms * 0.7f).coerceAtLeast(0f)
+                _amplitude.value = (0.12f + aboveFloor * 7.5f).coerceIn(0.10f, 1f)
 
                 val now = System.currentTimeMillis()
-                val chunkHasVoice = peak > 950 || rms > 0.022f
+                // Adaptive hysteresis thresholds: prevents fan/AC background hum from holding VAD open for 10s
+                val speechStartRms = maxOf(0.024f, noiseFloorRms * 2.35f)
+                val speechHoldRms = maxOf(0.017f, noiseFloorRms * 1.65f)
+                val chunkHasVoice = if (!speechDetected) {
+                    rms >= speechStartRms || (peak > 1400 && rms >= speechHoldRms)
+                } else {
+                    rms >= speechHoldRms
+                }
+
                 if (chunkHasVoice) {
                     consecutiveVoicedChunks++
-                    // Require at least 2 consecutive 50ms voiced chunks (100ms) so single clicks don't latch VAD
                     if (consecutiveVoicedChunks >= 2 || speechDetected) {
                         speechDetected = true
                         lastSpeechMs = now
                     }
                 } else {
                     consecutiveVoicedChunks = 0
+                    // Slowly adapt noise floor downward if room gets quieter before speech begins
+                    if (!speechDetected && rms < noiseFloorRms) {
+                        noiseFloorRms = noiseFloorRms * 0.85f + rms * 0.15f
+                    }
                 }
 
                 if (useVadAutoStop) {
-                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 1100L)) {
+                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 950L)) {
                         break
                     }
-                    if (!speechDetected && (now - startMs >= 5500L)) {
-                        throw IllegalStateException("No speech detected. Tap the orb and speak clearly near the mic.")
+                    if (!speechDetected && (now - startMs >= 4500L)) {
+                        throw IllegalStateException("No speech detected. Tap the mic and speak clearly.")
                     }
                 }
             }

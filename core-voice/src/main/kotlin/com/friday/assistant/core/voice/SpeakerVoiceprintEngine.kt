@@ -301,11 +301,11 @@ object SpeakerVoiceprintExtractor {
     }
 
     /**
-     * Trims leading/trailing silence (keeping ~240ms natural speech padding) and 2x low-pass downsamples
-     * 16 kHz PCM -> 8 kHz mono PCM for ultra-fast, compact cloud ASR transcription (~75% smaller WAV).
+     * Trims leading & trailing silence/ambient hum around actual speech (retaining ~220ms padding),
+     * keeping native 16 kHz PCM ready for Android 13+ on-device SpeechRecognizer EXTRA_AUDIO_SOURCE.
      */
-    fun trimAndDownsampleForAsr(pcm16k: ShortArray): Pair<ShortArray, Int> {
-        if (pcm16k.size < FRAME_SIZE * 2) return pcm16k to SAMPLE_RATE_HZ
+    fun trimSilence16k(pcm16k: ShortArray, maxSeconds: Int = 7): ShortArray {
+        if (pcm16k.size < FRAME_SIZE * 2) return pcm16k
 
         val frameCount = (pcm16k.size - FRAME_SIZE) / FRAME_HOP + 1
         val rmsValues = FloatArray(frameCount)
@@ -320,36 +320,60 @@ object SpeakerVoiceprintExtractor {
         }
 
         val sorted = rmsValues.sorted()
+        val p20 = sorted[((sorted.size - 1) * 0.20).toInt().coerceIn(0, sorted.lastIndex)]
         val p95 = sorted[((sorted.size - 1) * 0.95).toInt().coerceIn(0, sorted.lastIndex)]
-        val gate = maxOf(0.010f, p95 * 0.14f)
+        val gate = maxOf(0.012f, p20 * 2.0f, p95 * 0.18f)
 
+        // Require 3 consecutive voiced frames (~48ms) so an isolated click/tap spike at the edge
+        // doesn't prevent leading/trailing silence from being trimmed cleanly.
         var firstVoiced = -1
         var lastVoiced = -1
+        var run = 0
         for (f in 0 until frameCount) {
             if (rmsValues[f] >= gate) {
-                if (firstVoiced < 0) firstVoiced = f
-                lastVoiced = f
+                run++
+                if (run >= 3) {
+                    if (firstVoiced < 0) firstVoiced = f - 2
+                    lastVoiced = f
+                }
+            } else {
+                run = 0
             }
         }
 
-        val padSamples = (SAMPLE_RATE_HZ * 240L / 1000L).toInt()
+        val padSamples = (SAMPLE_RATE_HZ * 220L / 1000L).toInt()
         val sliceStart = if (firstVoiced >= 0) {
             (firstVoiced * FRAME_HOP - padSamples).coerceAtLeast(0)
         } else {
             0
         }
-        val sliceEnd = if (lastVoiced >= 0) {
+        val maxSamples = SAMPLE_RATE_HZ * maxSeconds.coerceIn(2, 10)
+        val rawEnd = if (lastVoiced >= 0) {
             (lastVoiced * FRAME_HOP + FRAME_SIZE + padSamples).coerceAtMost(pcm16k.size)
         } else {
             pcm16k.size
         }
+        val sliceEnd = rawEnd.coerceAtMost(sliceStart + maxSamples)
+        return if (sliceEnd > sliceStart + FRAME_SIZE) {
+            pcm16k.copyOfRange(sliceStart, sliceEnd)
+        } else {
+            pcm16k.copyOf(minOf(pcm16k.size, maxSamples))
+        }
+    }
 
-        val trimmedLen = (sliceEnd - sliceStart).coerceAtLeast(2)
-        val outLen = trimmedLen / 2
+    /**
+     * Trims leading/trailing silence and 2x low-pass downsamples 16 kHz PCM -> 8 kHz mono PCM
+     * for compact cloud ASR fallback WAVs (~75-85% smaller).
+     */
+    fun trimAndDownsampleForAsr(pcm16k: ShortArray): Pair<ShortArray, Int> {
+        val trimmed = trimSilence16k(pcm16k, maxSeconds = 6)
+        if (trimmed.size < FRAME_SIZE * 2) return trimmed to SAMPLE_RATE_HZ
+
+        val outLen = (trimmed.size / 2).coerceAtLeast(1)
         val downsampled = ShortArray(outLen)
         for (i in 0 until outLen) {
-            val idx = sliceStart + i * 2
-            val avg = (pcm16k[idx].toInt() + pcm16k[idx + 1].toInt()) / 2
+            val idx = i * 2
+            val avg = (trimmed[idx].toInt() + trimmed[idx + 1].toInt()) / 2
             downsampled[i] = avg.toShort()
         }
         return downsampled to (SAMPLE_RATE_HZ / 2)

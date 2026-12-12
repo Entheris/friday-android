@@ -247,12 +247,14 @@ class FridayBrainAndEnginesTest {
                 "models/text-embedding-004",
                 "models/gemma-3-27b-it",
                 "models/gemini-2.5-flash-image",
+                "models/gemini-2.5-flash-lite",
                 "models/gemini-2.5-flash",
+                "models/gemini-3.5-flash-lite",
                 "models/gemini-3.8-flash",
                 "models/gemini-4-hydrogen",
             ),
         )
-        assertEquals(listOf("gemini-3.8-flash", "gemini-2.5-flash", "gemini-4-hydrogen"), filtered)
+        assertEquals(listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash", "gemini-4-hydrogen"), filtered)
 
         // 2. History alternation drops error bubbles & trailing user message
         val normalized = GeminiReasoningEngine.normalizeAlternatingHistory(

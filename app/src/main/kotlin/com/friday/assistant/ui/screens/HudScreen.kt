@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
@@ -83,6 +84,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -112,6 +114,8 @@ import com.friday.assistant.ui.components.FridayTelemetryRibbon
 import com.friday.assistant.ui.components.FridayVisualizer
 import com.friday.assistant.ui.components.StructuredReplyStack
 import com.friday.assistant.ui.theme.FridayColors
+
+import kotlin.math.sin
 
 /**
  * Living Neural Core HUD.
@@ -143,6 +147,7 @@ fun HudScreen(
     val haptic = LocalHapticFeedback.current
 
     val isThinking = uiState.assistantState == AssistantState.THINKING
+    val isListening = uiState.assistantState == AssistantState.LISTENING
 
     LaunchedEffect(uiState.messages.size, isThinking) {
         val targetIndex = (uiState.messages.size + if (isThinking) 1 else 0) - 1
@@ -518,15 +523,28 @@ fun HudScreen(
                         }
                         Surface(
                             shape = RoundedCornerShape(20.dp),
-                            color = FridayColors.AccentDim.copy(alpha = 0.65f),
-                            border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                            color = if (isListening) FridayColors.Emerald.copy(alpha = 0.18f) else FridayColors.AccentDim.copy(alpha = 0.65f),
+                            border = BorderStroke(
+                                width = if (isListening) 1.dp else 0.75.dp,
+                                color = if (isListening) FridayColors.Emerald.copy(alpha = 0.75f) else FridayColors.GlassBorder,
+                            ),
                         ) {
-                            Text(
-                                text = stateLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = FridayColors.AccentSoft,
+                            Row(
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                            )
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                if (isListening) {
+                                    PulsingLiveDot(color = FridayColors.Emerald)
+                                }
+                                Text(
+                                    text = if (isListening) "Listening · Speak now" else stateLabel,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isListening) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    color = if (isListening) FridayColors.Emerald else FridayColors.AccentSoft,
+                                )
+                            }
                         }
                     }
                 }
@@ -542,19 +560,46 @@ fun HudScreen(
                 )
                 Spacer(Modifier.height(10.dp))
             } else {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 2.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     FridayVisualizer(
                         state = uiState.assistantState,
                         amplitude = uiState.amplitude,
                         onTap = onVisualizerTap,
-                        sizeDp = 90.dp,
+                        sizeDp = if (isListening) 104.dp else 90.dp,
                     )
+                    AnimatedVisibility(
+                        visible = isListening,
+                        enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+                        exit = fadeOut(tween(140)) + shrinkVertically(tween(160)),
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = FridayColors.Emerald.copy(alpha = 0.16f),
+                            border = BorderStroke(0.9.dp, FridayColors.Emerald.copy(alpha = 0.72f)),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                PulsingLiveDot(color = FridayColors.Emerald)
+                                Text(
+                                    text = "LISTENING · Speak now",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.7.sp,
+                                    ),
+                                    color = FridayColors.Emerald,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 LazyColumn(
@@ -704,19 +749,30 @@ fun HudScreen(
                 }
             }
 
-            // Floating Frosted-Glass Composer Dock with Animated Luminous Gradient Border
+            // Floating Frosted-Glass Composer Dock with Live Listening Waveform & Pulsing Stop Button
+            val dockBorderBrush = if (isListening) {
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        FridayColors.Emerald.copy(alpha = 0.90f),
+                        Color(0xFF38BDF8).copy(alpha = 0.88f),
+                        FridayColors.Emerald.copy(alpha = 0.90f),
+                    ),
+                )
+            } else {
+                Brush.horizontalGradient(
+                    colors = listOf(
+                        FridayColors.HudBorder,
+                        FridayColors.GlassBorder,
+                        FridayColors.AccentSecondary.copy(alpha = 0.6f),
+                    ),
+                )
+            }
             Surface(
-                color = FridayColors.GlassFill,
+                color = if (isListening) FridayColors.HudCard else FridayColors.GlassFill,
                 shape = RoundedCornerShape(28.dp),
                 border = BorderStroke(
-                    width = 1.dp,
-                    brush = Brush.horizontalGradient(
-                        colors = listOf(
-                            FridayColors.HudBorder,
-                            FridayColors.GlassBorder,
-                            FridayColors.AccentSecondary.copy(alpha = 0.6f),
-                        ),
-                    ),
+                    width = if (isListening) 1.5.dp else 1.dp,
+                    brush = dockBorderBrush,
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -729,87 +785,116 @@ fun HudScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            attachMenuOpen = !attachMenuOpen
-                        },
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (attachMenuOpen) Icons.Default.Close else Icons.Default.Add,
-                            contentDescription = "Vision and Tools",
-                            tint = if (attachMenuOpen) FridayColors.Accent else FridayColors.TextSecondary,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                    if (isListening) {
+                        Box(
+                            modifier = Modifier.size(38.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            PulsingLiveDot(color = FridayColors.Emerald, sizeDp = 10)
+                        }
 
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                text = "Ask FRIDAY anything…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = FridayColors.TextMuted,
+                        // Unmistakable real-time animated voice waveform right inside the dock
+                        LiveListeningDockWave(
+                            amplitude = uiState.amplitude,
+                            partialText = uiState.liveCaption,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                        )
+
+                        // Pulsing emerald/cyan Stop button with expanding halo
+                        PulsingMicStopButton(
+                            amplitude = uiState.amplitude,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onVisualizerTap()
+                            },
+                        )
+                    } else {
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                attachMenuOpen = !attachMenuOpen
+                            },
+                            modifier = Modifier.size(38.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (attachMenuOpen) Icons.Default.Close else Icons.Default.Add,
+                                contentDescription = "Vision and Tools",
+                                tint = if (attachMenuOpen) FridayColors.Accent else FridayColors.TextSecondary,
+                                modifier = Modifier.size(20.dp),
                             )
                         }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = FridayColors.TextPrimary),
-                            cursorBrush = SolidColor(FridayColors.Accent),
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = {
-                                    if (inputText.isNotBlank()) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        onSubmitText(inputText)
-                                        inputText = ""
-                                    }
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .semantics { contentDescription = "Ask FRIDAY input" },
-                        )
-                    }
 
-                    val hasInput = inputText.isNotBlank()
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(
-                                brush = Brush.linearGradient(
-                                    colors = if (hasInput) {
-                                        listOf(FridayColors.Accent, FridayColors.AccentSecondary)
-                                    } else {
-                                        listOf(FridayColors.AccentDim, FridayColors.HudElevated)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            if (inputText.isEmpty()) {
+                                Text(
+                                    text = "Ask FRIDAY anything…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = FridayColors.TextMuted,
+                                )
+                            }
+                            BasicTextField(
+                                value = inputText,
+                                onValueChange = { inputText = it },
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = FridayColors.TextPrimary),
+                                cursorBrush = SolidColor(FridayColors.Accent),
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(
+                                    onSend = {
+                                        if (inputText.isNotBlank()) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSubmitText(inputText)
+                                            inputText = ""
+                                        }
                                     },
                                 ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .semantics { contentDescription = "Ask FRIDAY input" },
                             )
-                            .clickable {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                if (hasInput) {
-                                    onSubmitText(inputText)
-                                    inputText = ""
-                                } else {
-                                    onVisualizerTap()
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (hasInput) Icons.Default.ArrowUpward else Icons.Default.Mic,
-                            contentDescription = if (hasInput) "Send" else "Speak",
-                            tint = if (hasInput) FridayColors.OnAccent else FridayColors.AccentSoft,
-                            modifier = Modifier.size(20.dp),
-                        )
+                        }
+
+                        val hasInput = inputText.isNotBlank()
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    brush = Brush.linearGradient(
+                                        colors = if (hasInput) {
+                                            listOf(FridayColors.Accent, FridayColors.AccentSecondary)
+                                        } else {
+                                            listOf(FridayColors.AccentDim, FridayColors.HudElevated)
+                                        },
+                                    ),
+                                )
+                                .clickable {
+                                    haptic.performHapticFeedback(
+                                        if (hasInput) HapticFeedbackType.TextHandleMove else HapticFeedbackType.LongPress,
+                                    )
+                                    if (hasInput) {
+                                        onSubmitText(inputText)
+                                        inputText = ""
+                                    } else {
+                                        onVisualizerTap()
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (hasInput) Icons.Default.ArrowUpward else Icons.Default.Mic,
+                                contentDescription = if (hasInput) "Send" else "Speak",
+                                tint = if (hasInput) FridayColors.OnAccent else FridayColors.AccentSoft,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1256,6 +1341,165 @@ private fun FrostedMessageCard(message: ChatMessage) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun PulsingLiveDot(
+    color: Color,
+    sizeDp: Int = 8,
+) {
+    val transition = rememberInfiniteTransition(label = "live_dot")
+    val pulse by transition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+        label = "live_dot_alpha",
+    )
+    val scale by transition.animateFloat(
+        initialValue = 0.82f,
+        targetValue = 1.22f,
+        animationSpec = infiniteRepeatable(tween(520, easing = LinearEasing), RepeatMode.Reverse),
+        label = "live_dot_scale",
+    )
+    Box(
+        modifier = Modifier.size((sizeDp + 6).dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size((sizeDp + 6).dp)
+                .scale(scale)
+                .clip(CircleShape)
+                .background(color.copy(alpha = pulse * 0.28f)),
+        )
+        Box(
+            modifier = Modifier
+                .size(sizeDp.dp)
+                .clip(CircleShape)
+                .background(color.copy(alpha = 0.65f + pulse * 0.35f)),
+        )
+    }
+}
+
+private val DOCK_WAVE_WEIGHTS = floatArrayOf(0.45f, 0.72f, 0.95f, 0.68f, 1.0f, 0.80f, 0.92f, 0.58f, 0.84f, 0.62f, 0.42f)
+
+@Composable
+private fun LiveListeningDockWave(
+    amplitude: Float,
+    partialText: String,
+    modifier: Modifier = Modifier,
+) {
+    val transition = rememberInfiniteTransition(label = "dock_wave")
+    val phase by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 6.283185f,
+        animationSpec = infiniteRepeatable(tween(820, easing = LinearEasing), RepeatMode.Restart),
+        label = "dock_wave_phase",
+    )
+    val smoothAmp by animateFloatAsState(
+        targetValue = amplitude.coerceIn(0.10f, 1f),
+        animationSpec = tween(90),
+        label = "dock_amp",
+    )
+
+    val displayHint = when {
+        partialText.isNotBlank() &&
+            !partialText.startsWith("Listening", ignoreCase = true) &&
+            !partialText.startsWith("Owner Voice", ignoreCase = true) -> partialText
+        else -> "Listening…"
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.8.dp),
+            modifier = Modifier.height(26.dp),
+        ) {
+            DOCK_WAVE_WEIGHTS.forEachIndexed { idx, w ->
+                val ripple = ((sin(phase + idx * 0.65f) + 1f) * 0.5f)
+                val barFrac = (0.20f + (smoothAmp * 0.65f + ripple * 0.35f) * w).coerceIn(0.18f, 1f)
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height((6f + barFrac * 18f).dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(
+                            brush = Brush.verticalGradient(
+                                colors = listOf(Color(0xFF38BDF8), FridayColors.Emerald),
+                            ),
+                        ),
+                )
+            }
+        }
+        Text(
+            text = displayHint,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 13.5.sp,
+            ),
+            color = FridayColors.Emerald,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun PulsingMicStopButton(
+    amplitude: Float,
+    onClick: () -> Unit,
+) {
+    val transition = rememberInfiniteTransition(label = "stop_halo")
+    val haloScale by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.28f,
+        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Reverse),
+        label = "stop_halo_scale",
+    )
+    val haloAlpha by transition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 0.10f,
+        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Reverse),
+        label = "stop_halo_alpha",
+    )
+    Box(
+        modifier = Modifier
+            .size(44.dp)
+            .clickable(onClick = onClick)
+            .semantics { contentDescription = "Stop listening and send" },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .scale(haloScale + amplitude.coerceIn(0f, 1f) * 0.10f)
+                .clip(CircleShape)
+                .background(FridayColors.Emerald.copy(alpha = haloAlpha)),
+        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(
+                    brush = Brush.linearGradient(
+                        colors = listOf(FridayColors.Emerald, Color(0xFF38BDF8)),
+                    ),
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = Icons.Default.Stop,
+                contentDescription = "Stop listening",
+                tint = Color(0xFF041418),
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }

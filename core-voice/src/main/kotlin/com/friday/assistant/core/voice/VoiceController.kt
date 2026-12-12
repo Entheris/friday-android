@@ -6,12 +6,16 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelFileDescriptor
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
-import android.os.Handler
-import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -601,6 +605,182 @@ class VoiceController(
                 onError("Voice recognition failed to start: ${err.message ?: "unknown error"}")
             }
         }
+    }
+
+    /**
+     * Sub-second on-device/system PCM transcription for Owner Voice Lock on Android 13+ (API 33+).
+     * Pipes the exact already-recorded, owner-verified 16 kHz mono PCM directly into Android's
+     * SpeechRecognizer via RecognizerIntent.EXTRA_AUDIO_SOURCE — ZERO cloud audio upload and ZERO Gemini timeouts!
+     * Tries on-device recognizer first, automatically falling back to the system SpeechRecognizer if offline packs aren't installed.
+     */
+    suspend fun transcribePcmLocally(
+        pcm16k: ShortArray,
+        timeoutMs: Long = 4500L,
+    ): Result<String> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            return Result.failure(UnsupportedOperationException("EXTRA_AUDIO_SOURCE requires Android 13+ (API 33)."))
+        }
+        if (pcm16k.size < 1600) {
+            return Result.failure(IllegalArgumentException("Audio clip too short to transcribe."))
+        }
+
+        val hasOnDevice = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+        val hasSystem = isSpeechRecognitionAvailable
+        if (!hasOnDevice && !hasSystem) {
+            return Result.failure(IllegalStateException("No Android SpeechRecognizer service available."))
+        }
+
+        val pcmBytes = ByteArray(pcm16k.size * 2)
+        for (i in pcm16k.indices) {
+            val s = pcm16k[i].toInt()
+            pcmBytes[i * 2] = (s and 0xFF).toByte()
+            pcmBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
+        }
+
+        if (hasOnDevice) {
+            val onDeviceRes = runPipeRecognition(pcmBytes, useOnDevice = true, timeoutMs = minOf(timeoutMs, 3200L))
+            if (onDeviceRes.isSuccess && !onDeviceRes.getOrNull().isNullOrBlank()) {
+                return onDeviceRes
+            }
+            if (!hasSystem) return onDeviceRes
+            diagnostics.info("VoiceController", "On-device PCM ASR didn't return text (${onDeviceRes.exceptionOrNull()?.message ?: "empty"}); trying system SpeechRecognizer pipe…")
+        }
+
+        return runPipeRecognition(pcmBytes, useOnDevice = false, timeoutMs = timeoutMs)
+    }
+
+    private suspend fun runPipeRecognition(
+        pcmBytes: ByteArray,
+        useOnDevice: Boolean,
+        timeoutMs: Long,
+    ): Result<String> {
+        val startMs = System.currentTimeMillis()
+        val deferred = CompletableDeferred<Result<String>>()
+        var pipeRead: ParcelFileDescriptor? = null
+        var pipeWrite: ParcelFileDescriptor? = null
+        var localRecognizer: SpeechRecognizer? = null
+
+        fun cleanup() {
+            mainHandler.post {
+                runCatching {
+                    localRecognizer?.cancel()
+                    localRecognizer?.destroy()
+                }
+                localRecognizer = null
+            }
+            runCatching { pipeRead?.close() }
+            runCatching { pipeWrite?.close() }
+        }
+
+        mainHandler.post {
+            runCatching {
+                val pipe = ParcelFileDescriptor.createPipe()
+                pipeRead = pipe[0]
+                pipeWrite = pipe[1]
+
+                val recognizer = if (useOnDevice) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+                } else {
+                    SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
+                }
+                localRecognizer = recognizer
+
+                var latestPartial = ""
+                recognizer.setRecognitionListener(
+                    object : RecognitionListener {
+                        override fun onReadyForSpeech(params: Bundle?) {}
+                        override fun onBeginningOfSpeech() {}
+                        override fun onRmsChanged(rmsdB: Float) {}
+                        override fun onBufferReceived(buffer: ByteArray?) {}
+                        override fun onEndOfSpeech() {}
+                        override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                        override fun onPartialResults(partialResults: Bundle?) {
+                            val p = partialResults
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                            if (p.isNotEmpty()) latestPartial = p
+                        }
+
+                        override fun onResults(results: Bundle?) {
+                            val best = results
+                                ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                ?.firstOrNull()
+                                ?.trim()
+                                .orEmpty()
+                                .ifEmpty { latestPartial }
+                            val elapsed = System.currentTimeMillis() - startMs
+                            diagnostics.info(
+                                "VoiceController",
+                                "Local PCM ASR (${if (useOnDevice) "on-device" else "system"}) finished in ${elapsed}ms -> \"${best.take(80)}\"",
+                            )
+                            if (!deferred.isCompleted) {
+                                deferred.complete(Result.success(best))
+                            }
+                        }
+
+                        override fun onError(error: Int) {
+                            val elapsed = System.currentTimeMillis() - startMs
+                            if (latestPartial.length >= 2) {
+                                diagnostics.info("VoiceController", "Local PCM ASR recovered partial in ${elapsed}ms after code=$error")
+                                if (!deferred.isCompleted) deferred.complete(Result.success(latestPartial))
+                                return
+                            }
+                            diagnostics.warn("VoiceController", "Local PCM ASR (${if (useOnDevice) "on-device" else "system"}) error=$error after ${elapsed}ms (${mapSpeechError(error)})")
+                            if (!deferred.isCompleted) {
+                                deferred.complete(Result.failure(IllegalStateException(mapSpeechError(error))))
+                            }
+                        }
+                    },
+                )
+
+                val languageTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+                val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                    putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, pipeRead)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                    putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ)
+                }
+
+                val writeFd = pipeWrite
+                scope.launch {
+                    runCatching {
+                        ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { os ->
+                            var off = 0
+                            val step = 3200 // 100ms chunks
+                            while (off < pcmBytes.size) {
+                                val len = minOf(step, pcmBytes.size - off)
+                                os.write(pcmBytes, off, len)
+                                off += len
+                            }
+                            // Append 400ms trailing silence so endpointer commits the final word cleanly
+                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 4 / 10))
+                            os.flush()
+                        }
+                    }.onFailure { err ->
+                        diagnostics.warn("VoiceController", "PCM pipe write closed: ${err.message}")
+                    }
+                }
+
+                recognizer.startListening(intent)
+            }.onFailure { err ->
+                diagnostics.warn("VoiceController", "Local PCM ASR failed to start: ${err.message}")
+                if (!deferred.isCompleted) deferred.complete(Result.failure(err))
+            }
+        }
+
+        val outcome = withTimeoutOrNull(timeoutMs) { deferred.await() }
+            ?: Result.failure(IllegalStateException("Local speech transcription timed out after ${timeoutMs}ms."))
+        cleanup()
+        return outcome
     }
 
     fun stopListening() {

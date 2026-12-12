@@ -237,7 +237,8 @@ class GeminiReasoningEngine(
                 .build()
 
             val callClient = httpClient.newBuilder()
-                .readTimeout(28L, TimeUnit.SECONDS)
+                .readTimeout(12L, TimeUnit.SECONDS)
+                .writeTimeout(10L, TimeUnit.SECONDS)
                 .build()
 
             return runCatching {
@@ -281,9 +282,9 @@ class GeminiReasoningEngine(
             }
         }
 
-        // Instant Flash failover for ASR using cached live models or presets (no blocking /models roundtrip mid-voice)
+        // Instant single Flash failover for ASR (bounded strictly so voice never hangs for minutes)
         val candidates = buildFallbackChain(initialModel, cachedLiveModels)
-        for (candidate in candidates.take(2)) {
+        for (candidate in candidates.take(1)) {
             val attempt = executeTranscribe(candidate, includeThinkingZero = true)
             if (attempt is AttemptResult.Parsed) {
                 diagnostics?.info("GeminiEngine", "ASR failover succeeded on '$candidate'")
@@ -700,7 +701,8 @@ class GeminiReasoningEngine(
         const val DEFAULT_MODEL = "gemini-2.5-flash"
         val PRESET_MODELS = listOf(
             "gemini-2.5-flash",
-            "gemini-2.5-flash-lite",
+            "gemini-3.5-flash-lite",
+            "gemini-3.5-flash",
             "gemini-3.8-flash",
             "gemini-3.1-flash-lite",
             "gemini-4-hydrogen",
@@ -711,7 +713,7 @@ class GeminiReasoningEngine(
         private val excludedModelTokens = listOf(
             "embedding", "imagen", "veo", "aqa", "tts", "-image", "image-", "-live",
             "computer-use", "robotics", "gemma", "learnlm", "vision", "audio", "translate",
-            "gemini-1.0", "gemini-1.5", "gemini-pro-vision", "exp-03", "exp-08", "deep-research",
+            "gemini-1.0", "gemini-1.5", "gemini-2.5-flash-lite", "gemini-pro-vision", "exp-03", "exp-08", "deep-research",
         )
 
         /**

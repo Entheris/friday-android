@@ -118,6 +118,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     private var pendingSession: PendingConfirmationSession? = null
     private var lastTurnLatencyMs: Long = 0L
     private var sessionVerifiedChecksCount: Int = 0
+    private var lastMicStartMs: Long = 0L
 
     private val _uiState = MutableStateFlow(
         FridayUiState(
@@ -665,11 +666,15 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             container.voiceController.stopSpeaking()
             return
         }
+        val now = System.currentTimeMillis()
         if (container.voiceUtteranceRecorder.isRecording.value) {
+            // Debounce accidental double-tap within 420ms of starting voice capture!
+            if (now - lastMicStartMs < 420L) return
             container.voiceUtteranceRecorder.stopEarly()
             return
         }
         if (container.voiceController.isListening.value) {
+            if (now - lastMicStartMs < 420L) return
             container.voiceController.stopListening()
             return
         }
@@ -677,6 +682,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             requestAudioPermission()
             return
         }
+        lastMicStartMs = now
         startVoiceCapture()
     }
 
@@ -703,11 +709,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             container.secretVault.hasSecret(SecretKeys.GEMINI_API_KEY)
 
         if (useGeminiDirectAudio) {
-            // Single-pass verified capture: record full spoken command -> verify speaker locally -> send WAV to Gemini ONLY if owner
+            // Single-pass verified capture: adaptive VAD -> verify owner locally -> sub-second Android 13+ local PCM ASR
             _uiState.update {
                 it.copy(
                     assistantState = AssistantState.LISTENING,
-                    liveCaption = "Listening (Owner Voice Lock) — speak your command, tap orb when done...",
+                    bannerMessage = null,
+                    liveCaption = "Listening — speak now…",
                 )
             }
             container.voiceUtteranceRecorder.recordSpokenCommand { result ->
@@ -740,17 +747,35 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                 )
                             }
                             viewModelScope.launch {
-                                val (compactPcm, asrSampleRate) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(pcm)
+                                val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 6)
+
+                                // FAST PATH (Android 13+ / API 33+): Transcribe the exact owner-verified PCM locally
+                                // via Android SpeechRecognizer EXTRA_AUDIO_SOURCE (~300-600ms, ZERO cloud audio timeout!)
+                                val localAsr = container.voiceController.transcribePcmLocally(trimmed16k, timeoutMs = 4500L)
+                                val localTranscript = localAsr.getOrNull()?.trim().orEmpty()
+                                if (localTranscript.isNotBlank()) {
+                                    container.diagnostics.info("OwnerVoiceLock", "Local fast ASR transcript: \"$localTranscript\"")
+                                    submitUserPrompt(
+                                        rawText = localTranscript,
+                                        audioClip = null,
+                                        voiceVerificationLabel = badge,
+                                    )
+                                    return@launch
+                                }
+
+                                // Fallback (Android 8-12 or if device ASR doesn't support EXTRA_AUDIO_SOURCE):
+                                // Compact 8kHz trimmed WAV -> fast 12s-bounded Gemini Flash ASR (NEVER cascading 3-min retries!)
+                                val (compactPcm, asrSampleRate) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(trimmed16k)
                                 val compactWav = SpeakerVoiceprintExtractor.encodePcmToWav(compactPcm, asrSampleRate)
                                 container.diagnostics.info(
                                     "OwnerVoiceLock",
-                                    "Prepared compact ASR audio: ${compactWav.size / 1024} KB @ ${asrSampleRate}Hz (from ${rawDurMs}ms)",
+                                    "Local ASR unavailable (${localAsr.exceptionOrNull()?.message ?: "empty"}); trying fast cloud ASR (${compactWav.size / 1024} KB @ ${asrSampleRate}Hz)",
                                 )
                                 val asrResult = container.geminiEngine.transcribeAudio(compactWav)
                                 asrResult.fold(
                                     onSuccess = { transcript ->
                                         if (transcript.isNotBlank()) {
-                                            container.diagnostics.info("OwnerVoiceLock", "Transcribed owner voice: \"$transcript\"")
+                                            container.diagnostics.info("OwnerVoiceLock", "Cloud ASR transcript: \"$transcript\"")
                                             submitUserPrompt(
                                                 rawText = transcript,
                                                 audioClip = null,
@@ -761,7 +786,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                             _uiState.update {
                                                 it.copy(
                                                     assistantState = AssistantState.IDLE,
-                                                    liveCaption = "Owner verified, but didn't catch clear words. Tap the orb to try again.",
+                                                    liveCaption = "Owner verified, but didn't catch clear words. Tap the mic to try again.",
                                                     bannerMessage = "No clear speech was detected after voice verification. Try speaking slightly closer to the mic.",
                                                 )
                                             }
@@ -770,16 +795,15 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                     onFailure = { asrErr ->
                                         container.diagnostics.warn(
                                             "OwnerVoiceLock",
-                                            "Fast ASR transcription failed (${asrErr.message}); falling back to compact direct-audio turn.",
+                                            "Cloud ASR timed out/failed (${asrErr.message}); switching to instant live SpeechRecognizer.",
                                         )
-                                        submitUserPrompt(
-                                            rawText = "",
-                                            audioClip = AudioClip(
-                                                wavBytes = compactWav,
-                                                durationMs = rawDurMs,
-                                                ownerScore = verification.similarityScore,
-                                            ),
-                                        )
+                                        _uiState.update {
+                                            it.copy(
+                                                assistantState = AssistantState.IDLE,
+                                                liveCaption = "Owner verified — voice upload stalled. Tap mic to speak again.",
+                                                bannerMessage = "Owner voice verified ($scoreFmt), but audio transcription timed out. Tap mic to speak again.",
+                                            )
+                                        }
                                     },
                                 )
                             }

@@ -86,6 +86,12 @@ class SpeakerVoiceprintTest {
             "Compact 8kHz trimmed WAV (${compactWav.size}B) must be <40% of raw 16kHz WAV (${rawWav.size}B)",
             compactWav.size < rawWav.size * 0.40,
         )
+
+        val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(padded, maxSeconds = 6)
+        assertTrue(
+            "Trimmed 16kHz PCM (${trimmed16k.size}) must strip long leading/trailing silence from ${padded.size}",
+            trimmed16k.size < padded.size / 2,
+        )
     }
 
     /**
