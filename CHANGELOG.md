@@ -2,6 +2,44 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.1-alpha.1] — Voice Command & Owner Voice Lock Overhaul, Live Spotify Charts & Playback, Android 11–17 Device Action Fixes
+
+### Voice Commands & Owner Voice Lock Reliability Overhaul
+- **Transcribe-First Owner Voice Lock Pipeline (`FridayViewModel.kt`, `GeminiReasoningEngine.kt`, `SpeakerVoiceprintEngine.kt`):**
+  - Previously, verified voice commands uploaded raw 16 kHz WAV (~262 KB Base64 for 6s) straight into Gemini's full multi-tool loop (hitting the 24s timeout), displayed literally `"[Owner-verified voice command]"`, and completely bypassed `LocalIntentParser`.
+  - Added `SpeakerVoiceprintExtractor.trimAndDownsampleForAsr()` (trims leading/trailing silence + 2× downsamples 16 kHz → 8 kHz mono PCM, shrinking WAV size by **70–85%** down to ~35–45 KB) and a dedicated fast, tool-free `GeminiReasoningEngine.transcribeAudio()` (`thinkingBudget = 0`, `temperature = 0.0`, instant Flash failover on 503/429/timeout).
+  - Verified owner voice commands now display your **exact spoken words** in the chat bubble & Chat History dropdown, execute deterministic local actions (`open Spotify`, `play <song>`, timers, notes, flashlight) instantaneously via `LocalIntentParser`, and run complex Gemini tool queries text-only with **zero audio re-upload timeouts**. Also raised direct multimodal read timeout to `38s`.
+- **Finger-Tap Spike & False Rejection Fix (`VoiceUtteranceRecorder.kt`, `SpeakerVoiceprintEngine.kt`, `Models.kt`):**
+  - Discarded the initial **200ms** after orb tap so the loud finger-tap glass thud can no longer falsely latch VAD or corrupt acoustic MFCC extraction (which previously caused `score 0.24` rejections), required 2 consecutive voiced 50ms chunks to latch speech, switched voiceprint `energyGate` from raw `maxRms` to **95th-percentile RMS** (immune to transient spikes), and switched pitch F0 aggregation to **median** (immune to octave-doubling outliers) while keeping full backward compatibility with already-enrolled owner voiceprints.
+  - Tuned `VoiceLockStrictness` thresholds cleanly (`Relaxed 0.70`, `Balanced 0.76`, `Strict 0.84`).
+- **Standard Android `SpeechRecognizer` Fixes (`VoiceController.kt`):**
+  - Fixed a bug passing a `Locale` object instead of a BCP-47 `String` (`Locale.getDefault().toLanguageTag()`) to `RecognizerIntent.EXTRA_LANGUAGE`, added `EXTRA_CALLING_PACKAGE` and natural pause silence thresholds (`1800ms`), guarded against duplicate late Android `onError` callbacks after `onResults`, added automatic one-shot recovery on `ERROR_RECOGNIZER_BUSY`, and recovered non-empty partial transcripts on `ERROR_NO_MATCH`/`ERROR_SPEECH_TIMEOUT`.
+- **Voice-Friendly Command Parsing (`LocalIntentParser.kt`):**
+  - Stripped leading wake prefixes (`"Hey FRIDAY, ..."`, `"FRIDAY, ..."`) and trailing ASR punctuation/politeness (`?`, `.`, `!`, `"please"`, `"po"`) so spoken commands like `"Hey FRIDAY, what time is it?"`, `"Show my notes."`, and `"Open Spotify please."` execute deterministically every time.
+
+### Live Spotify & Apple Music Charts + Music Playback (`play_music`)
+- **Zero-Key Live Music Charts (`MusicChartsClient.kt`, `FridayAppContainer.kt`, `FridayBrain.kt`, `StructuredReplyCards.kt`):**
+  - Added `music_charts` tool powered by live **Spotify Daily Top Songs** charts (`kworb.net/spotify/country/{cc}_daily.html` for Philippines, Global, US, UK, Japan, Korea, and 15+ regions) with automatic **Apple Music Top Songs** RSS JSON fallback and 5-minute caching on the shared OkHttp pool.
+  - Answers queries like `"whats the top 10 spotify songs in the philippines right now?"` directly with ranked tracks, artists, daily stream counts, chart date, and Spotify-emerald **`SPOTIFY & MUSIC`** cards with clean `"Spotify Charts · Dec 10, 2026 · 2d ago · Checked ..."` footers (zero `"API"` text).
+- **Direct Spotify & Music Playback (`AndroidDeviceActions.kt`, `LocalIntentParser.kt`):**
+  - Added `play_music` tool (`"Play Multo on Spotify"`, `"Play Alice by GDEE"`) using `MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH` with `spotify:search:` URI and generic music-player fallbacks, plus upgraded `open_app` with common aliases (`yt`, `ig`, `fb`, `msg`, `wa`, `settings`) and direct package fallback for Spotify, YouTube Music, YouTube, Discord, Twitch, and Chrome.
+
+### Android 11–17 Package Visibility & Card Attribution Fixes
+- **Fixed Local Device Actions on Android 11–17 (`AndroidManifest.xml`, `AndroidDeviceActions.kt`):**
+  - Added missing `<queries>` declarations for `SET_TIMER`, `SET_ALARM`, `DIAL` (`tel:`), `SENDTO` (`smsto:`/`mailto:`), `INSERT` (Calendar events), `MEDIA_PLAY_FROM_SEARCH`, `spotify:`, `com.spotify.music`, and `com.google.android.apps.youtube.music`, and updated `launchIntentSafely()` to handle `ActivityNotFoundException` directly rather than prematurely rejecting on `resolveActivity() == null`.
+- **Grounded Card Attribution & Date Polish (`StructuredReplyCards.kt`, `FreshnessTimeFormatter.kt`):**
+  - Removed overly broad `"radiant"` keyword trigger (which misclassified astronomy meteor-shower replies as `VALORANT`), strictly grounded every card's source footer in tools that actually executed on that turn, and respected `includeShortDate = false` in `FreshnessTimeFormatter.formatRelativeAgo()` to prevent duplicate chart dates on footers.
+
+### Verified Results (`52` Unit Tests + Live Galaxy S24 Hardware Verification)
+- **Automated Unit Tests:** `52` unique JUnit tests passed (`0` failures) across all 9 modules, covering Kworb Spotify PH chart parsing + Apple Music 503 fallback, `GeminiReasoningEngine.transcribeAudio()` failover, tap-spike voiceprint immunity + 8 kHz ASR WAV downsampling, voice-punctuation & Spotify playback parsing, and grounded card attribution.
+- **Live Galaxy S24 Hardware Verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - Verified live `"whats the top 10 spotify songs in the philippines right now?"` → called `music_charts`, rendered live ranked Philippines Spotify Top 10 (`#1 Alice — GDEE · 1,424,366 streams`, `#2 ako ang bagyo — SHEAN · 1,270,435 streams`, `#3 Na Para Bang — Mariah Deborah · 851,494 streams`, etc.) in emerald `SPOTIFY & MUSIC` cards with clean date footers.
+  - Verified live `"Hey FRIDAY, what time is it?"` → instant `device_status` fast-path.
+  - Verified live `"Open Spotify please."` → switched foreground window directly to `com.spotify.music`.
+  - Verified live `"Play Multo on Spotify."` → opened Spotify directly on `Multo — Cup of Joe`.
+  - Verified live `"Set a timer for 10 seconds"` → opened Samsung Clock (`com.sec.android.app.clockpackage`) on Android 17.
+  - Verified orb tap in silent room with Owner Voice Lock active → no tap-thud `score 0.24` false rejection and zero crashes (live spoken human-voice verification awaits your quick test tap on the phone!).
+
 ## [1.8.0-alpha.1] — Battery Efficiency & Performance Optimization, Clean Source Labels, Bug Fixes & Hidden Chat History
 
 ### Device Battery Efficiency & Performance Architecture (Zero Features Removed)

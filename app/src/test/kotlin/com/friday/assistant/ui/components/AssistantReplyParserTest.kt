@@ -112,5 +112,38 @@ class AssistantReplyParserTest {
         assertTrue("Expected Riot & VLR.gg patch release label: $valFooter", valFooter!!.contains("Riot & VLR.gg"))
         assertTrue("Card footer must NOT contain 'API': $valFooter", !valFooter.contains("API"))
         assertTrue("Expected patch date info: $valFooter", valFooter.contains("Nov 24, 2026 (18d ago)"))
+
+        val spotifyFooter = buildCardFreshnessFooter(
+            section = ReplyCardSection(ReplyTopicKind.MUSIC, "Spotify Daily Top Songs in the Philippines: 1. Alice by GDEE (1,424,366 daily streams)."),
+            messageTimestampMs = 1797078000000L,
+            toolTrace = listOf(
+                ToolTraceEntry(
+                    toolName = "music_charts",
+                    argumentsSummary = "{country=philippines}",
+                    status = "OK",
+                    durationMs = 310L,
+                    outputPreview = "Spotify Daily Top Songs (Philippines — Chart date: Dec 10, 2026 · 2d ago):\n1. Alice by GDEE",
+                ),
+            ),
+        )
+        assertNotNull(spotifyFooter)
+        assertTrue("Expected Spotify Charts source label: $spotifyFooter", spotifyFooter!!.contains("Spotify Charts"))
+        assertTrue("Expected chart date in footer: $spotifyFooter", spotifyFooter.contains("Dec 10, 2026"))
+        assertTrue("Spotify footer must NOT contain 'API': $spotifyFooter", !spotifyFooter.contains("API"))
+
+        // Astronomy "radiant point" must NOT be misclassified as Valorant or attributed to Riot & VLR.gg
+        val meteorText = "Yes, the Geminid meteor shower is visible tonight when the radiant point climbs high in the sky."
+        assertTrue(
+            "Astronomy radiant point must not classify as VALORANT",
+            AssistantReplyParser.classifyTopic(meteorText) != ReplyTopicKind.VALORANT,
+        )
+        val meteorFooter = buildCardFreshnessFooter(
+            section = ReplyCardSection(AssistantReplyParser.classifyTopic(meteorText), meteorText),
+            messageTimestampMs = 1797078000000L,
+            toolTrace = listOf(ToolTraceEntry("web_research", "{query=geminid}", "OK", 220L)),
+        )
+        assertNotNull(meteorFooter)
+        assertTrue("Web search card must be attributed to Web cross-check, not Riot: $meteorFooter", meteorFooter!!.contains("Web cross-check"))
+        assertTrue("Must not attribute web search card to Riot: $meteorFooter", !meteorFooter.contains("Riot"))
     }
 }

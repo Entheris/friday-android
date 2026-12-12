@@ -60,6 +60,34 @@ class SpeakerVoiceprintTest {
         assertEquals("data", String(wav.copyOfRange(36, 40), Charsets.US_ASCII))
     }
 
+    @Test
+    fun `speaker verifier stays accurate despite brief tap spike and asr trim shrinks wav cleanly`() {
+        val enroll1 = synthesizeVoice(f0Hz = 130.0, formants = doubleArrayOf(500.0, 1480.0, 2450.0), durationSec = 1.6)
+        val enroll2 = synthesizeVoice(f0Hz = 133.0, formants = doubleArrayOf(515.0, 1500.0, 2480.0), durationSec = 1.6)
+        val templates = listOf(enroll1, enroll2).mapIndexed { idx, pcm ->
+            val ext = SpeakerVoiceprintExtractor.extract(pcm)!!
+            OwnerVoiceprintSample("t-$idx", "p-$idx", ext.embedding, ext.meanPitchHz, ext.voicedFrames)
+        }
+
+        // Inject a loud finger-tap transient spike + 1.5s leading/trailing silence around a short 1.0s command
+        val speech = synthesizeVoice(f0Hz = 131.0, formants = doubleArrayOf(510.0, 1490.0, 2470.0), durationSec = 1.0)
+        val padded = ShortArray(16_000 * 4) // 4 seconds total
+        for (i in 0 until 200) padded[i] = 30_000 // loud tap thud at beginning
+        System.arraycopy(speech, 0, padded, 24_000, speech.size) // speech at 1.5s..2.5s
+
+        val verifyRes = SpeakerVoiceprintExtractor.verify(padded, templates, threshold = 0.76f)
+        assertTrue("Tap spike must not cause false rejection (score=${verifyRes.similarityScore})", verifyRes.isOwner)
+
+        val (compactPcm, sr) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(padded)
+        assertEquals(8_000, sr)
+        val rawWav = SpeakerVoiceprintExtractor.encodePcmToWav(padded, 16_000)
+        val compactWav = SpeakerVoiceprintExtractor.encodePcmToWav(compactPcm, sr)
+        assertTrue(
+            "Compact 8kHz trimmed WAV (${compactWav.size}B) must be <40% of raw 16kHz WAV (${rawWav.size}B)",
+            compactWav.size < rawWav.size * 0.40,
+        )
+    }
+
     /**
      * Synthesizes a harmonic pulse train shaped by Gaussian vocal-tract formant resonances.
      */

@@ -176,4 +176,31 @@ class SecurityPolicyAndParserTest {
         val recall = parser.parse("what do you remember about me?")
         assertEquals(ToolNames.SEARCH_MEMORY, recall?.toolName)
     }
+
+    @Test
+    fun `local intent parser handles spoken voice punctuation, wake prefixes, and spotify playback`() {
+        val parser = LocalIntentParser()
+
+        val timePunct = parser.parse("Hey FRIDAY, what time is it?")
+        assertEquals(ToolNames.DEVICE_STATUS, timePunct?.toolName)
+
+        val notesPunct = parser.parse("FRIDAY, show my notes.")
+        assertEquals(ToolNames.LIST_NOTES, notesPunct?.toolName)
+
+        val openSpotify = parser.parse("Hey FRIDAY, open Spotify please.")
+        assertEquals(ToolNames.OPEN_APP, openSpotify?.toolName)
+        assertEquals("Spotify", openSpotify?.arguments?.get("app_name"))
+
+        val playOnSpotify = parser.parse("Play Multo on Spotify.")
+        assertEquals(ToolNames.PLAY_MUSIC, playOnSpotify?.toolName)
+        assertEquals("Multo", playOnSpotify?.arguments?.get("query"))
+        assertEquals("Spotify", playOnSpotify?.arguments?.get("app"))
+
+        val playByArtist = parser.parse("Hey Friday, play Alice by GDEE")
+        assertEquals(ToolNames.PLAY_MUSIC, playByArtist?.toolName)
+        assertEquals("Alice by GDEE", playByArtist?.arguments?.get("query"))
+
+        // Spotify chart questions must still flow to the LLM + music_charts tool, NOT local play_music
+        assertNull(parser.parse("whats the top 10 spotify songs in the philippines right now?"))
+    }
 }

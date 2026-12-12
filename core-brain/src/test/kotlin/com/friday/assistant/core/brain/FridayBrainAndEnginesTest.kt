@@ -524,4 +524,45 @@ class FridayBrainAndEnginesTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `gemini transcribeAudio uses zero thinkingBudget, omits tools, and fails over on 503`() = runTest {
+        val server = MockWebServer()
+        // First call returns 503 -> failover succeeds with crisp verbatim transcript
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"overloaded"}}"""))
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"Open Spotify please"}]}}]}""",
+            ),
+        )
+        // Second call returns [UNINTELLIGIBLE] -> clean empty string
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """{"candidates":[{"content":{"role":"model","parts":[{"text":"[UNINTELLIGIBLE]"}]}}]}""",
+            ),
+        )
+        server.start()
+        try {
+            val gemini = GeminiReasoningEngine(
+                apiKeyProvider = { "test-key" },
+                modelProvider = { "gemini-2.5-flash" },
+                baseUrl = server.url("/").toString(),
+            )
+            val fakeWav = ByteArray(64) { 1 }
+            val res = gemini.transcribeAudio(fakeWav)
+            assertTrue("Expected ASR failover success: ${res.exceptionOrNull()}", res.isSuccess)
+            assertEquals("Open Spotify please", res.getOrThrow())
+
+            val firstReq = server.takeRequest().body.readUtf8()
+            assertTrue("ASR must disable thinkingBudget for fast turnaround", firstReq.contains("\"thinkingBudget\":0"))
+            assertFalse("ASR must NOT send heavy tool declarations", firstReq.contains("function_declarations"))
+            server.takeRequest() // failover call
+
+            val emptyRes = gemini.transcribeAudio(fakeWav)
+            assertTrue(emptyRes.isSuccess)
+            assertEquals("", emptyRes.getOrThrow())
+        } finally {
+            server.shutdown()
+        }
+    }
 }

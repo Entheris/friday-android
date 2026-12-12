@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalOffer
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
@@ -60,6 +61,7 @@ enum class ReplyTopicKind(val badgeLabel: String) {
     DEALS("STEAM & DEALS"),
     GAMING("GAMING"),
     TWITCH("TWITCH"),
+    MUSIC("SPOTIFY & MUSIC"),
     WEATHER("WEATHER"),
     NEWS("LOCAL BRIEF"),
     PERSONAL("PERSONAL"),
@@ -157,7 +159,7 @@ object AssistantReplyParser {
             l.contains("valorant") || l.contains("vct") || l.contains("vlr.gg") ||
                 l.contains("red bull home ground") || l.contains("paper rex") ||
                 l.contains("full sense") || l.contains("rex regum") ||
-                l.contains("sentinels") || l.contains("fnatic") || l.contains("radiant") ||
+                l.contains("sentinels") || l.contains("fnatic") ||
                 l.contains("head coach") || l.contains("coaching staff") ||
                 l.contains("roster updates") || l.contains("patch version") -> ReplyTopicKind.VALORANT
 
@@ -170,6 +172,9 @@ object AssistantReplyParser {
                 l.contains("project zomboid") || l.contains("spyro") -> ReplyTopicKind.DEALS
 
             l.contains("twitch") || l.contains("streamer") || l.contains("viewers") -> ReplyTopicKind.TWITCH
+
+            l.contains("spotify") || l.contains("apple music") || l.contains("daily streams") ||
+                l.contains("top songs") || l.contains("billboard") -> ReplyTopicKind.MUSIC
 
             l.contains("ign") || l.contains("pc gamer") || l.contains("dexerto") ||
                 l.contains("witcher") || l.contains("silksong") || l.contains("baldur") ||
@@ -282,29 +287,44 @@ internal fun buildCardFreshnessFooter(
 
     if (okTools.isEmpty()) return null
 
-    // Extract patch/source metadata from matching tool output preview when available (clean names, never "API")
+    // Ground every source badge strictly in tools that ACTUALLY executed on this turn (never "API" text)
+    val fallbackSource = when {
+        okTools.any { it.toolName == "music_charts" } -> buildMusicChartSourceLabel(okTools)
+        okTools.any { it.toolName == "get_weather" } -> "Open-Meteo"
+        okTools.any { it.toolName == "valorant_esports" } -> buildValorantSourceLabel(okTools)
+        okTools.any { it.toolName == "gaming_community" } -> "Steam PH & GamerPower"
+        okTools.any { it.toolName == "twitch_status" } -> "Twitch"
+        okTools.any { it.toolName == "world_monitor" } -> "PH & Local News"
+        okTools.any { it.toolName == "web_research" } -> "Web cross-check"
+        else -> null
+    }
+
     val sourceLabel = when (section.kind) {
-        ReplyTopicKind.WEATHER -> "Open-Meteo"
-        ReplyTopicKind.VALORANT -> {
-            val valPreview = okTools.firstOrNull { it.toolName == "valorant_esports" }?.outputPreview.orEmpty()
-            val patchMatch = Regex("""released\s+([^\n]+?)\)(?:\n|$)""").find(valPreview)?.groupValues?.getOrNull(1)?.trim()
-            if (!patchMatch.isNullOrBlank()) "Riot & VLR.gg · Patch $patchMatch" else "Riot & VLR.gg"
-        }
-        ReplyTopicKind.DEALS -> "Steam PH & GamerPower"
-        ReplyTopicKind.GAMING -> "IGN · PC Gamer · Dexerto"
-        ReplyTopicKind.TWITCH -> "Twitch"
-        ReplyTopicKind.NEWS -> "PH & Local News"
-        ReplyTopicKind.GENERAL -> when {
-            okTools.any { it.toolName == "get_weather" } -> "Open-Meteo"
-            okTools.any { it.toolName == "valorant_esports" } -> "Riot & VLR.gg"
-            okTools.any { it.toolName == "gaming_community" } -> "Steam PH & GamerPower"
-            okTools.any { it.toolName == "web_research" || it.toolName == "world_monitor" } -> "Web cross-check"
-            else -> null
-        }
+        ReplyTopicKind.WEATHER -> if (okTools.any { it.toolName == "get_weather" }) "Open-Meteo" else fallbackSource
+        ReplyTopicKind.VALORANT -> if (okTools.any { it.toolName == "valorant_esports" }) buildValorantSourceLabel(okTools) else fallbackSource
+        ReplyTopicKind.DEALS -> if (okTools.any { it.toolName == "gaming_community" }) "Steam PH & GamerPower" else fallbackSource
+        ReplyTopicKind.GAMING -> if (okTools.any { it.toolName == "gaming_community" }) "IGN · PC Gamer · Dexerto" else fallbackSource
+        ReplyTopicKind.TWITCH -> if (okTools.any { it.toolName == "twitch_status" }) "Twitch" else fallbackSource
+        ReplyTopicKind.MUSIC -> if (okTools.any { it.toolName == "music_charts" }) buildMusicChartSourceLabel(okTools) else fallbackSource
+        ReplyTopicKind.NEWS -> if (okTools.any { it.toolName == "world_monitor" }) "PH & Local News" else fallbackSource
+        ReplyTopicKind.GENERAL -> fallbackSource
         ReplyTopicKind.PERSONAL -> null
     } ?: return null
 
     return if (stamp.isNotBlank()) "$sourceLabel · Checked $stamp" else sourceLabel
+}
+
+private fun buildValorantSourceLabel(okTools: List<ToolTraceEntry>): String {
+    val valPreview = okTools.firstOrNull { it.toolName == "valorant_esports" }?.outputPreview.orEmpty()
+    val patchMatch = Regex("""released\s+([^\n]+?)\)(?:\n|$)""").find(valPreview)?.groupValues?.getOrNull(1)?.trim()
+    return if (!patchMatch.isNullOrBlank()) "Riot & VLR.gg · Patch $patchMatch" else "Riot & VLR.gg"
+}
+
+private fun buildMusicChartSourceLabel(okTools: List<ToolTraceEntry>): String {
+    val preview = okTools.firstOrNull { it.toolName == "music_charts" }?.outputPreview.orEmpty()
+    val platform = if (preview.contains("Apple Music", ignoreCase = true)) "Apple Music" else "Spotify Charts"
+    val dateMatch = Regex("""Chart date:\s*([^\n)]+)""").find(preview)?.groupValues?.getOrNull(1)?.trim()
+    return if (!dateMatch.isNullOrBlank()) "$platform · $dateMatch" else platform
 }
 
 @Composable
@@ -320,6 +340,7 @@ private fun TopicGlassCard(
         section.kind == ReplyTopicKind.DEALS -> FridayColors.Emerald
         section.kind == ReplyTopicKind.GAMING -> FridayColors.Accent
         section.kind == ReplyTopicKind.TWITCH -> Color(0xFFC084FC)
+        section.kind == ReplyTopicKind.MUSIC -> Color(0xFF1DB954)
         section.kind == ReplyTopicKind.WEATHER -> Color(0xFF7DD3FC)
         section.kind == ReplyTopicKind.NEWS -> FridayColors.AccentSoft
         section.kind == ReplyTopicKind.PERSONAL -> FridayColors.Accent
@@ -331,6 +352,7 @@ private fun TopicGlassCard(
         ReplyTopicKind.DEALS -> Icons.Default.LocalOffer
         ReplyTopicKind.GAMING -> Icons.Default.SportsEsports
         ReplyTopicKind.TWITCH -> Icons.Default.LiveTv
+        ReplyTopicKind.MUSIC -> Icons.Default.MusicNote
         ReplyTopicKind.WEATHER -> Icons.Default.WbSunny
         ReplyTopicKind.NEWS -> Icons.Default.Public
         ReplyTopicKind.PERSONAL -> Icons.Default.Bookmark

@@ -76,7 +76,7 @@ object FreshnessTimeFormatter {
             mins < 1L -> "Just now"
             mins < 60L -> "${mins}m ago"
             hours < 24L -> if (includeShortDate) "${hours}h ago · ${zoned.format(SHORT_DATE_FMT)}" else "${hours}h ago"
-            days < 7L -> "${days}d ago · ${zoned.format(SHORT_DATE_FMT)}"
+            days < 7L -> if (includeShortDate) "${days}d ago · ${zoned.format(SHORT_DATE_FMT)}" else "${days}d ago"
             else -> "${zoned.format(FULL_DATE_FMT)} (${days}d ago)"
         }
     }

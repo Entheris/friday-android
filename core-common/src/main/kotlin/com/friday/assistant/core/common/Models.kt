@@ -167,9 +167,9 @@ enum class VoiceEngineMode(val label: String) {
 
 @Serializable
 enum class VoiceLockStrictness(val threshold: Float, val label: String) {
-    RELAXED(0.72f, "Relaxed (0.72)"),
-    BALANCED(0.80f, "Balanced (0.80)"),
-    STRICT(0.86f, "Strict (0.86)"),
+    RELAXED(0.70f, "Relaxed (0.70)"),
+    BALANCED(0.76f, "Balanced (0.76)"),
+    STRICT(0.84f, "Strict (0.84)"),
 }
 
 data class AudioClip(

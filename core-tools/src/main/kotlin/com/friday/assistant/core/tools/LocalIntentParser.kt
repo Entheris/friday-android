@@ -13,9 +13,10 @@ data class ParsedLocalIntent(
 class LocalIntentParser {
 
     fun parse(input: String): ParsedLocalIntent? {
-        val raw = input.trim()
+        val raw = WAKE_PREFIX_REGEX.replace(input.trim(), "").trim()
         if (raw.isEmpty()) return null
         val lower = raw.lowercase()
+        val lowerNoPunct = lower.trimEnd('.', '?', '!', ',')
 
         // 1. Timer: "set a timer for 5 minutes", "timer 30 seconds"
         TIMER_REGEX.find(lower)?.let { match ->
@@ -83,7 +84,11 @@ class LocalIntentParser {
         }
 
         // 5. Explicit memory recall / forget
-        if (lower.startsWith("what do you remember") || lower == "show memory" || lower == "list memory") {
+        if (lowerNoPunct.startsWith("what do you remember") ||
+            lowerNoPunct == "show memory" ||
+            lowerNoPunct == "list memory" ||
+            lowerNoPunct == "my memory"
+        ) {
             return ParsedLocalIntent(
                 toolName = ToolNames.SEARCH_MEMORY,
                 arguments = mapOf("query" to ""),
@@ -119,7 +124,7 @@ class LocalIntentParser {
                 )
             }
         }
-        if (lower == "list notes" || lower == "show my notes" || lower == "my notes") {
+        if (lowerNoPunct == "list notes" || lowerNoPunct == "show my notes" || lowerNoPunct == "my notes" || lowerNoPunct == "read my notes") {
             return ParsedLocalIntent(
                 toolName = ToolNames.LIST_NOTES,
                 arguments = emptyMap(),
@@ -140,7 +145,15 @@ class LocalIntentParser {
         }
 
         // 8. Device status / time
-        if (lower == "what time is it" || lower == "current time" || lower == "time" || lower == "date") {
+        if (lowerNoPunct == "what time is it" ||
+            lowerNoPunct == "what's the time" ||
+            lowerNoPunct == "whats the time" ||
+            lowerNoPunct == "current time" ||
+            lowerNoPunct == "time" ||
+            lowerNoPunct == "date" ||
+            lowerNoPunct == "what's the date" ||
+            lowerNoPunct == "what date is it"
+        ) {
             return ParsedLocalIntent(
                 toolName = ToolNames.DEVICE_STATUS,
                 arguments = emptyMap(),
@@ -148,9 +161,36 @@ class LocalIntentParser {
             )
         }
 
-        // 9. Open app: "open spotify", "launch youtube"
-        OPEN_APP_REGEX.find(raw)?.let { match ->
-            val appName = match.groupValues[1].trim()
+        // 8b. Play music: "play Multo on Spotify", "play Alice by GDEE", "play song Summer Crush"
+        PLAY_MUSIC_ON_APP_REGEX.find(raw)?.let { match ->
+            val song = match.groupValues[1].trim().trimEnd('.', '?', '!')
+            val app = match.groupValues[2].trim().trimEnd('.', '?', '!')
+            if (song.isNotEmpty()) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.PLAY_MUSIC,
+                    arguments = buildMap {
+                        put("query", song)
+                        if (app.isNotEmpty()) put("app", app)
+                    },
+                    confidenceReason = "Deterministic music playback command",
+                )
+            }
+        }
+        PLAY_MUSIC_BY_ARTIST_REGEX.find(raw)?.let { match ->
+            val rawQuery = match.groupValues[1].ifBlank { match.groupValues.getOrNull(2).orEmpty() }
+            val query = rawQuery.trim().trimEnd('.', '?', '!')
+            if (query.isNotEmpty()) {
+                return ParsedLocalIntent(
+                    toolName = ToolNames.PLAY_MUSIC,
+                    arguments = mapOf("query" to query),
+                    confidenceReason = "Deterministic song playback command",
+                )
+            }
+        }
+
+        // 9. Open app: "open spotify", "launch youtube", "open spotify please"
+        OPEN_APP_REGEX.find(raw.trimEnd('.', '?', '!'))?.let { match ->
+            val appName = OPEN_APP_TRAILING_NOISE.replace(match.groupValues[1].trim(), "").trim()
             if (appName.isNotEmpty() && !appName.equals("world monitor", ignoreCase = true)) {
                 return ParsedLocalIntent(
                     toolName = ToolNames.OPEN_APP,
@@ -205,13 +245,17 @@ class LocalIntentParser {
     }
 
     companion object {
+        private val WAKE_PREFIX_REGEX = Regex("""(?i)^(?:hey\s+|ok\s+|okay\s+|hi\s+)?friday\s*[,:;\-!\s]+""")
         private val TIMER_REGEX = Regex("""(?:set\s+(?:a\s+)?)?timer\s+(?:for\s+)?(\d+)\s*(seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|h)(?:\s+(?:for|called|labeled)\s+(.+))?""")
         private val ALARM_REGEX = Regex("""(?:set\s+(?:an\s+)?alarm\s+(?:for\s+)?|wake\s+me\s+(?:up\s+)?at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
         private val REMEMBER_REGEX = Regex("""(?i)^remember\s+(?:that\s+)?(.+)$""")
         private val FORGET_REGEX = Regex("""(?i)^forget\s+(?:about\s+)?(.+)$""")
         private val NOTE_REGEX = Regex("""(?i)^(?:add\s+a?\s*note|take\s+a?\s*note|note\s+down|remind\s+me\s+to)\s*[,:;\-\.]*\s*(.+)$""")
         private val CALC_REGEX = Regex("""^(?:calculate|compute|what\s+is|eval)\s+([0-9+\-*/().\s]+)\??$""")
-        private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,32})$""")
+        private val PLAY_MUSIC_ON_APP_REGEX = Regex("""(?i)^play\s+(?:the\s+song\s+|song\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|youtube\s+music|yt\s+music|apple\s+music|music)[\s.!?]*$""")
+        private val PLAY_MUSIC_BY_ARTIST_REGEX = Regex("""(?i)^play\s+(?:(?:the\s+song|song|music)\s+([A-Za-z0-9\s'",&\-]+)|([A-Za-z0-9\s'",&\-]{2,44}\s+by\s+[A-Za-z0-9\s'",&\-]{2,36}))[\s.!?]*$""")
+        private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,36})$""")
+        private val OPEN_APP_TRAILING_NOISE = Regex("""(?i)(?:\s+(?:app|please|for\s+me|now|po))+\s*$""")
         private val WEATHER_REGEX = Regex("""(?i)^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:in|for|at)\s+([A-Za-z\s,\-]{2,48}))?\??$""")
         private val WEATHER_TRAILING_NOISE = Regex(
             """(?i)(?:\s+(?:right\s+now|currently|today|tonight|tomorrow|this\s+morning|this\s+afternoon|this\s+evening|now|please|po))+\s*$""",
@@ -224,6 +268,7 @@ object ToolNames {
     const val SET_ALARM = "set_alarm"
     const val TOGGLE_FLASHLIGHT = "toggle_flashlight"
     const val OPEN_APP = "open_app"
+    const val PLAY_MUSIC = "play_music"
     const val DEVICE_STATUS = "device_status"
     const val CALCULATE = "calculate"
     const val SAVE_MEMORY = "save_memory"
@@ -242,6 +287,7 @@ object ToolNames {
     const val TWITCH_STATUS = "twitch_status"
     const val VALORANT_ESPORTS = "valorant_esports"
     const val GAMING_COMMUNITY = "gaming_community"
+    const val MUSIC_CHARTS = "music_charts"
     const val LIST_NOTIFICATIONS = "list_notifications"
     const val START_SCREEN_SHARE = "start_screen_share"
     const val RUN_CUSTOM_WEBHOOK = "run_custom_webhook"

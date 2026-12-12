@@ -1,5 +1,7 @@
 package com.friday.assistant.system
 
+import android.app.SearchManager
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -12,6 +14,8 @@ import android.os.BatteryManager
 import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
+import android.provider.MediaStore
+import android.provider.Settings
 import com.friday.assistant.core.common.DeviceCapabilities
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -68,16 +72,39 @@ class AndroidDeviceActions(private val context: Context) {
     }
 
     fun openAppByName(appName: String): Result<String> = runCatching {
-        val query = appName.trim().lowercase()
+        val rawClean = appName.trim()
+            .trimEnd('.', '!', '?', ',')
+            .replace(Regex("""(?i)\s+(?:app|please|for\s+me|now)$"""), "")
+            .trim()
+        val query = rawClean.lowercase()
         require(query.isNotEmpty()) { "App name cannot be empty." }
+
         val pm = context.packageManager
+        if (query == "settings" || query == "phone settings" || query == "android settings") {
+            val intent = Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            launchIntentSafely(intent, "Could not open Android Settings.")
+            return@runCatching "Opening Settings."
+        }
+
+        val normalizedQuery = APP_ALIASES[query] ?: query
+        val directPkg = DIRECT_PACKAGES[normalizedQuery]
+        if (directPkg != null) {
+            pm.getLaunchIntentForPackage(directPkg)?.let { launch ->
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(launch)
+                return@runCatching "Launching ${rawClean.replaceFirstChar { it.uppercase() }}."
+            }
+        }
+
         val mainIntent = Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(mainIntent, 0)
         val match = apps.firstOrNull {
-            it.loadLabel(pm).toString().equals(query, ignoreCase = true)
+            it.loadLabel(pm).toString().equals(normalizedQuery, ignoreCase = true)
         } ?: apps.firstOrNull {
-            it.loadLabel(pm).toString().lowercase().contains(query)
-        } ?: throw IllegalStateException("Couldn't find an installed launcher app matching '$appName'.")
+            it.loadLabel(pm).toString().lowercase().startsWith(normalizedQuery)
+        } ?: apps.firstOrNull {
+            it.loadLabel(pm).toString().lowercase().contains(normalizedQuery)
+        } ?: throw IllegalStateException("Couldn't find an installed app matching '$rawClean'.")
 
         val pkg = match.activityInfo.packageName
         val launch = pm.getLaunchIntentForPackage(pkg)?.apply {
@@ -86,6 +113,64 @@ class AndroidDeviceActions(private val context: Context) {
 
         context.startActivity(launch)
         "Launching ${match.loadLabel(pm)}."
+    }
+
+    fun playMusic(query: String, appHint: String = ""): Result<String> = runCatching {
+        val cleanQuery = query.trim().trimEnd('.', '!', '?')
+        require(cleanQuery.isNotEmpty()) { "Tell me what song, artist, or playlist you'd like to play." }
+        val pm = context.packageManager
+        val hintLower = appHint.trim().lowercase()
+
+        val targetPackage = when {
+            hintLower.contains("youtube") || hintLower == "yt music" -> "com.google.android.apps.youtube.music"
+            hintLower.contains("spotify") -> "com.spotify.music"
+            pm.getLaunchIntentForPackage("com.spotify.music") != null -> "com.spotify.music"
+            else -> null
+        }
+
+        val appLabel = when (targetPackage) {
+            "com.spotify.music" -> "Spotify"
+            "com.google.android.apps.youtube.music" -> "YouTube Music"
+            else -> "your music player"
+        }
+
+        val mediaIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, cleanQuery)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            if (targetPackage != null) setPackage(targetPackage)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        try {
+            context.startActivity(mediaIntent)
+            return@runCatching "Playing \"$cleanQuery\" on $appLabel."
+        } catch (_: ActivityNotFoundException) {
+            // Try direct Spotify URI deep-link if Spotify is installed
+            if (targetPackage == "com.spotify.music") {
+                val spotifyUri = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${Uri.encode(cleanQuery)}")).apply {
+                    setPackage("com.spotify.music")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                try {
+                    context.startActivity(spotifyUri)
+                    return@runCatching "Opened Spotify search for \"$cleanQuery\"."
+                } catch (_: ActivityNotFoundException) {
+                    // Fall through to generic music intent
+                }
+            }
+
+            // Generic music app fallback (works with any installed player on any Android phone)
+            val genericIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+                putExtra(SearchManager.QUERY, cleanQuery)
+                putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            launchIntentSafely(
+                genericIntent,
+                "Couldn't find Spotify or a compatible music player app on this phone to play \"$cleanQuery\".",
+            )
+            "Searching music apps to play \"$cleanQuery\"."
+        }
     }
 
     fun draftSms(recipient: String, message: String): Result<String> = runCatching {
@@ -168,10 +253,39 @@ class AndroidDeviceActions(private val context: Context) {
     }
 
     private fun launchIntentSafely(intent: Intent, fallbackMessage: String) {
-        if (intent.resolveActivity(context.packageManager) == null) {
+        // On Android 11+ (API 30+), directly starting the activity and catching ActivityNotFoundException
+        // is the official best practice so package-visibility filtering never falsely rejects installed apps.
+        try {
+            context.startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
             throw IllegalStateException(fallbackMessage)
         }
-        context.startActivity(intent)
+    }
+
+    companion object {
+        private val APP_ALIASES = mapOf(
+            "yt" to "youtube",
+            "ig" to "instagram",
+            "insta" to "instagram",
+            "fb" to "facebook",
+            "msg" to "messenger",
+            "wa" to "whatsapp",
+            "yt music" to "youtube music",
+            "gmaps" to "maps",
+            "google maps" to "maps",
+            "calc" to "calculator",
+        )
+
+        private val DIRECT_PACKAGES = mapOf(
+            "spotify" to "com.spotify.music",
+            "youtube music" to "com.google.android.apps.youtube.music",
+            "youtube" to "com.google.android.youtube",
+            "chrome" to "com.android.chrome",
+            "instagram" to "com.instagram.android",
+            "messenger" to "com.facebook.orca",
+            "discord" to "com.discord",
+            "twitch" to "tv.twitch.android.app",
+        )
     }
 
     private fun formatDuration(totalSeconds: Int): String {

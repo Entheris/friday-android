@@ -364,7 +364,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     // --- Core Conversation Turn ---
-    fun submitUserPrompt(rawText: String, audioClip: AudioClip? = null) {
+    fun submitUserPrompt(
+        rawText: String,
+        audioClip: AudioClip? = null,
+        voiceVerificationLabel: String? = null,
+    ) {
         val text = rawText.trim()
         if (text.isEmpty() && audioClip == null) return
 
@@ -372,9 +376,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
         val attachedFrame = _uiState.value.latestVisualFrame
         val attachmentLabel = buildList {
-            audioClip?.let { clip ->
-                val scoreTxt = clip.ownerScore?.let { " • score ${String.format("%.2f", it)}" }.orEmpty()
-                add("Owner-verified voice (${clip.durationMs / 1000.0}s$scoreTxt)")
+            if (!voiceVerificationLabel.isNullOrBlank()) {
+                add(voiceVerificationLabel)
+            } else {
+                audioClip?.let { clip ->
+                    val scoreTxt = clip.ownerScore?.let { " · score ${String.format("%.2f", it)}" }.orEmpty()
+                    add("Owner-verified voice (${String.format("%.1f", clip.durationMs / 1000.0)}s$scoreTxt)")
+                }
             }
             attachedFrame?.let { add("${it.label} (${it.width}x${it.height})") }
         }.joinToString(" + ").ifEmpty { null }
@@ -714,16 +722,59 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                             }
                         } else {
                             container.diagnostics.info("OwnerVoiceLock", "Verified owner voice: ${verification.reason}")
-                            val wav = SpeakerVoiceprintExtractor.encodePcmToWav(pcm)
-                            val durMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
-                            submitUserPrompt(
-                                rawText = "",
-                                audioClip = AudioClip(
-                                    wavBytes = wav,
-                                    durationMs = durMs,
-                                    ownerScore = verification.similarityScore,
-                                ),
-                            )
+                            val scoreFmt = String.format("%.2f", verification.similarityScore)
+                            val rawDurMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
+                            val badge = "Owner-verified voice (${String.format("%.1f", rawDurMs / 1000.0)}s · score $scoreFmt)"
+                            _uiState.update {
+                                it.copy(
+                                    assistantState = AssistantState.THINKING,
+                                    liveCaption = "Owner verified ($scoreFmt) — transcribing…",
+                                )
+                            }
+                            viewModelScope.launch {
+                                val (compactPcm, asrSampleRate) = SpeakerVoiceprintExtractor.trimAndDownsampleForAsr(pcm)
+                                val compactWav = SpeakerVoiceprintExtractor.encodePcmToWav(compactPcm, asrSampleRate)
+                                container.diagnostics.info(
+                                    "OwnerVoiceLock",
+                                    "Prepared compact ASR audio: ${compactWav.size / 1024} KB @ ${asrSampleRate}Hz (from ${rawDurMs}ms)",
+                                )
+                                val asrResult = container.geminiEngine.transcribeAudio(compactWav)
+                                asrResult.fold(
+                                    onSuccess = { transcript ->
+                                        if (transcript.isNotBlank()) {
+                                            container.diagnostics.info("OwnerVoiceLock", "Transcribed owner voice: \"$transcript\"")
+                                            submitUserPrompt(
+                                                rawText = transcript,
+                                                audioClip = null,
+                                                voiceVerificationLabel = badge,
+                                            )
+                                        } else {
+                                            container.diagnostics.warn("OwnerVoiceLock", "Verified owner audio contained no intelligible words.")
+                                            _uiState.update {
+                                                it.copy(
+                                                    assistantState = AssistantState.IDLE,
+                                                    liveCaption = "Owner verified, but didn't catch clear words. Tap the orb to try again.",
+                                                    bannerMessage = "No clear speech was detected after voice verification. Try speaking slightly closer to the mic.",
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onFailure = { asrErr ->
+                                        container.diagnostics.warn(
+                                            "OwnerVoiceLock",
+                                            "Fast ASR transcription failed (${asrErr.message}); falling back to compact direct-audio turn.",
+                                        )
+                                        submitUserPrompt(
+                                            rawText = "",
+                                            audioClip = AudioClip(
+                                                wavBytes = compactWav,
+                                                durationMs = rawDurMs,
+                                                ownerScore = verification.similarityScore,
+                                            ),
+                                        )
+                                    },
+                                )
+                            }
                         }
                     },
                     onFailure = { err ->

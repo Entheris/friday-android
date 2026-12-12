@@ -122,6 +122,9 @@ class VoiceUtteranceRecorder {
         val collected = ShortArray(maxSamples)
         var offset = 0
         val chunk = ShortArray(800) // 50ms chunks
+        val tapBlankingSamples = (sampleRate * 200L / 1000L).toInt() // Discard initial 200ms finger-tap glass thud
+        var discardedWarmup = 0
+        var consecutiveVoicedChunks = 0
         var speechDetected = false
         var lastSpeechMs = System.currentTimeMillis()
         val startMs = System.currentTimeMillis()
@@ -132,6 +135,13 @@ class VoiceUtteranceRecorder {
                 val toRead = minOf(chunk.size, maxSamples - offset)
                 val read = recorder.read(chunk, 0, toRead)
                 if (read <= 0) break
+
+                // Ignore the initial ~200ms after tapping the orb so the finger-tap impact on the screen
+                // doesn't corrupt speaker verification or falsely trigger end-of-speech VAD.
+                if (discardedWarmup < tapBlankingSamples) {
+                    discardedWarmup += read
+                    continue
+                }
 
                 System.arraycopy(chunk, 0, collected, offset, read)
                 offset += read
@@ -149,17 +159,24 @@ class VoiceUtteranceRecorder {
                 _amplitude.value = (rms * 5.5f).coerceIn(0.06f, 1f)
 
                 val now = System.currentTimeMillis()
-                if (peak > 1250 || rms > 0.028f) {
-                    speechDetected = true
-                    lastSpeechMs = now
+                val chunkHasVoice = peak > 950 || rms > 0.022f
+                if (chunkHasVoice) {
+                    consecutiveVoicedChunks++
+                    // Require at least 2 consecutive 50ms voiced chunks (100ms) so single clicks don't latch VAD
+                    if (consecutiveVoicedChunks >= 2 || speechDetected) {
+                        speechDetected = true
+                        lastSpeechMs = now
+                    }
+                } else {
+                    consecutiveVoicedChunks = 0
                 }
 
                 if (useVadAutoStop) {
-                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 900L)) {
+                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 1100L)) {
                         break
                     }
-                    if (!speechDetected && (now - startMs >= 4500L)) {
-                        throw IllegalStateException("No speech detected. Tap the orb and speak closer to the mic.")
+                    if (!speechDetected && (now - startMs >= 5500L)) {
+                        throw IllegalStateException("No speech detected. Tap the orb and speak clearly near the mic.")
                     }
                 }
             }

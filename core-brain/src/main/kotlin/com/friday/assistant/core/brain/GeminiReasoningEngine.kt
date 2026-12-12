@@ -62,12 +62,13 @@ class GeminiReasoningEngine(
         }
 
         val initialModel = modelProvider().trim().ifEmpty { DEFAULT_MODEL }.removePrefix("models/")
+        val baseReadTimeout = if (request.audioClip != null || request.visualFrame != null) 38L else 24L
         val firstAttempt = executeGenerate(
             apiKey = apiKey,
             model = initialModel,
             request = request,
             includeTools = true,
-            readTimeoutSec = 24L,
+            readTimeoutSec = baseReadTimeout,
         )
 
         if (firstAttempt is AttemptResult.Parsed) {
@@ -137,7 +138,7 @@ class GeminiReasoningEngine(
                     model = candidate,
                     request = request,
                     includeTools = true,
-                    readTimeoutSec = 28L,
+                    readTimeoutSec = maxOf(28L, baseReadTimeout),
                 )
                 if (attempt is AttemptResult.Parsed) {
                     // Persist automatically if the prior model was permanently 404 or timed out on a legacy/overloaded default
@@ -151,6 +152,150 @@ class GeminiReasoningEngine(
         }
 
         firstAttempt.toEngineResponse(initialModel)
+    }
+
+    /**
+     * Ultra-fast tool-free audio transcription for Owner Voice Lock commands.
+     * Turns a compact WAV clip into plain spoken text in ~1-2s so FRIDAY can display the
+     * user's actual spoken words, execute LocalIntentParser fast-paths (Spotify/timers/notes),
+     * and avoid re-uploading large WAV bytes across multi-step tool rounds.
+     */
+    suspend fun transcribeAudio(
+        wavBytes: ByteArray,
+        mimeType: String = "audio/wav",
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val apiKey = apiKeyProvider()?.trim().orEmpty()
+        if (apiKey.isEmpty()) {
+            return@withContext Result.failure(IllegalStateException("Gemini API key is not configured."))
+        }
+        if (wavBytes.size < 44) {
+            return@withContext Result.failure(IllegalArgumentException("Audio clip is empty."))
+        }
+
+        val initialModel = modelProvider().trim().ifEmpty { DEFAULT_MODEL }.removePrefix("models/")
+        val b64Audio = Base64.getEncoder().encodeToString(wavBytes)
+
+        fun executeTranscribe(model: String, includeThinkingZero: Boolean): AttemptResult {
+            val endpoint = "${baseUrl.trimEnd('/')}/v1beta/models/$model:generateContent"
+            val payload = buildJsonObject {
+                put(
+                    "contents",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("role", "user")
+                                put(
+                                    "parts",
+                                    buildJsonArray {
+                                        add(
+                                            buildJsonObject {
+                                                put(
+                                                    "text",
+                                                    "Transcribe the spoken voice command in this audio verbatim into plain text (may be English, Filipino/Tagalog, or Taglish). Output ONLY the exact spoken words with normal punctuation — no quotes, no speaker labels, no commentary. If there is no intelligible human speech, output exactly: [UNINTELLIGIBLE]",
+                                                )
+                                            },
+                                        )
+                                        add(
+                                            buildJsonObject {
+                                                put(
+                                                    "inline_data",
+                                                    buildJsonObject {
+                                                        put("mime_type", mimeType)
+                                                        put("data", b64Audio)
+                                                    },
+                                                )
+                                            },
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                )
+                put(
+                    "generationConfig",
+                    buildJsonObject {
+                        put("temperature", 0.0)
+                        put("maxOutputTokens", 180)
+                        if (includeThinkingZero && supportsLowLatencyThinkingBudget(model)) {
+                            put(
+                                "thinkingConfig",
+                                buildJsonObject {
+                                    put("thinkingBudget", 0)
+                                },
+                            )
+                        }
+                    },
+                )
+            }
+
+            val httpReq = Request.Builder()
+                .url(endpoint)
+                .header("x-goog-api-key", apiKey)
+                .header("Content-Type", "application/json")
+                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+
+            val callClient = httpClient.newBuilder()
+                .readTimeout(28L, TimeUnit.SECONDS)
+                .build()
+
+            return runCatching {
+                callClient.newCall(httpReq).execute().use { resp ->
+                    val body = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val detail = extractErrorMessage(body) ?: "HTTP ${resp.code}"
+                        diagnostics?.warn("GeminiEngine", "ASR POST $model -> HTTP ${resp.code}: $detail")
+                        return@use AttemptResult.HttpError(resp.code, detail)
+                    }
+                    AttemptResult.Parsed(parseGenerateResponse(body, model))
+                }
+            }.getOrElse { err ->
+                val msg = err.message ?: err::class.simpleName ?: "unknown network error"
+                val isTimeout = err is SocketTimeoutException || err is InterruptedIOException || msg.contains("timeout", ignoreCase = true)
+                diagnostics?.warn("GeminiEngine", "ASR network failure on $model: $msg")
+                AttemptResult.NetworkError(msg, isTimeout)
+            }
+        }
+
+        fun extractTranscript(res: AttemptResult.Parsed): Result<String>? {
+            val raw = (res.response as? EngineResponse.FinalText)?.text?.trim().orEmpty()
+            if (raw.isEmpty() || raw.equals("[UNINTELLIGIBLE]", ignoreCase = true)) {
+                return Result.success("")
+            }
+            val cleaned = raw.trim().trim('"', '\'').replace(Regex("""\s+"""), " ")
+            return Result.success(cleaned)
+        }
+
+        val first = executeTranscribe(initialModel, includeThinkingZero = true)
+        if (first is AttemptResult.Parsed) {
+            extractTranscript(first)?.let { return@withContext it }
+        }
+        if (first is AttemptResult.HttpError && first.code == 400 &&
+            (first.detail.contains("thinkingConfig", ignoreCase = true) ||
+                first.detail.contains("thinkingBudget", ignoreCase = true))
+        ) {
+            val retry = executeTranscribe(initialModel, includeThinkingZero = false)
+            if (retry is AttemptResult.Parsed) {
+                extractTranscript(retry)?.let { return@withContext it }
+            }
+        }
+
+        // Instant Flash failover for ASR using cached live models or presets (no blocking /models roundtrip mid-voice)
+        val candidates = buildFallbackChain(initialModel, cachedLiveModels)
+        for (candidate in candidates.take(2)) {
+            val attempt = executeTranscribe(candidate, includeThinkingZero = true)
+            if (attempt is AttemptResult.Parsed) {
+                diagnostics?.info("GeminiEngine", "ASR failover succeeded on '$candidate'")
+                extractTranscript(attempt)?.let { return@withContext it }
+            }
+        }
+
+        val errMsg = when (val resp = first.toEngineResponse(initialModel)) {
+            is EngineResponse.Failure -> resp.errorMessage
+            else -> "Audio transcription failed."
+        }
+        Result.failure(IllegalStateException(errMsg))
     }
 
     private fun buildFallbackChain(failedModel: String, liveModels: List<String>): List<String> {

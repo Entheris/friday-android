@@ -390,14 +390,30 @@ class VoiceController(
         }
 
         stopSpeaking()
+        startListeningInternal(
+            onFinalTranscript = onFinalTranscript,
+            onError = onError,
+            retriedBusy = false,
+        )
+    }
 
+    private fun startListeningInternal(
+        onFinalTranscript: (String) -> Unit,
+        onError: (String) -> Unit,
+        retriedBusy: Boolean,
+    ) {
         mainHandler.post {
             runCatching {
-                speechRecognizer?.destroy()
+                runCatching {
+                    speechRecognizer?.cancel()
+                    speechRecognizer?.destroy()
+                }
                 val recognizer = SpeechRecognizer.createSpeechRecognizer(context.applicationContext)
                 speechRecognizer = recognizer
                 _partialTranscript.value = ""
                 _isListening.value = true
+
+                var delivered = false
 
                 recognizer.setRecognitionListener(
                     object : RecognitionListener {
@@ -419,6 +435,33 @@ class VoiceController(
                         }
 
                         override fun onError(error: Int) {
+                            // Android SpeechRecognizer occasionally fires a trailing ERROR_NO_MATCH or
+                            // ERROR_CLIENT right after delivering valid onResults; ignore late duplicates.
+                            if (delivered) return
+                            val partialFallback = _partialTranscript.value.trim()
+                            if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY && !retriedBusy) {
+                                diagnostics.warn("VoiceController", "SpeechRecognizer busy; resetting and retrying once.")
+                                mainHandler.postDelayed({
+                                    startListeningInternal(
+                                        onFinalTranscript = onFinalTranscript,
+                                        onError = onError,
+                                        retriedBusy = true,
+                                    )
+                                }, 260L)
+                                return
+                            }
+                            if ((error == SpeechRecognizer.ERROR_NO_MATCH || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) &&
+                                partialFallback.length >= 2
+                            ) {
+                                delivered = true
+                                _isListening.value = false
+                                _amplitude.value = 0f
+                                _partialTranscript.value = ""
+                                diagnostics.info("VoiceController", "Recovered partial transcript on SpeechRecognizer error=$error")
+                                onFinalTranscript(partialFallback)
+                                return
+                            }
+                            delivered = true
                             _isListening.value = false
                             _amplitude.value = 0f
                             val message = mapSpeechError(error)
@@ -427,6 +470,8 @@ class VoiceController(
                         }
 
                         override fun onResults(results: Bundle?) {
+                            if (delivered) return
+                            delivered = true
                             _isListening.value = false
                             _amplitude.value = 0f
                             val best = results
@@ -434,6 +479,7 @@ class VoiceController(
                                 ?.firstOrNull()
                                 ?.trim()
                                 .orEmpty()
+                                .ifEmpty { _partialTranscript.value.trim() }
                             _partialTranscript.value = ""
                             if (best.isNotEmpty()) {
                                 onFinalTranscript(best)
@@ -457,11 +503,17 @@ class VoiceController(
                     },
                 )
 
+                val languageTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
                 val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                     putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+                    // EXTRA_LANGUAGE requires a BCP-47 String (e.g. "en-US"), never a Locale object
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                    putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 }
                 recognizer.startListening(intent)
             }.onFailure { err ->

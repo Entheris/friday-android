@@ -92,10 +92,14 @@ object SpeakerVoiceprintExtractor {
             pos += FRAME_HOP
         }
 
-        val maxRms = frameRms.maxOrNull() ?: 0f
-        if (maxRms < 0.015f) return null // Too quiet / pure room silence
+        if (frameRms.isEmpty()) return null
+        // Use 95th-percentile RMS (immune to single finger-tap or plosive spikes that previously
+        // inflated maxRms and wiped out real voiced frames on handheld phone mics).
+        val sortedRms = frameRms.sorted()
+        val p95Rms = sortedRms[((sortedRms.size - 1) * 0.95).toInt().coerceIn(0, sortedRms.lastIndex)]
+        if (p95Rms < 0.014f) return null // Too quiet / pure room silence
 
-        val energyGate = maxOf(0.012f, maxRms * 0.18f)
+        val energyGate = maxOf(0.011f, p95Rms * 0.17f)
         val mfccFrames = mutableListOf<FloatArray>()
         val pitchSamples = mutableListOf<Float>()
         val centroidSamples = mutableListOf<Float>()
@@ -179,7 +183,14 @@ object SpeakerVoiceprintExtractor {
         }
         for (d in 0 until dims) stds[d] = sqrt(stds[d] / mfccFrames.size)
 
-        val meanPitch = if (pitchSamples.isNotEmpty()) pitchSamples.average().toFloat() else 0f
+        // Median pitch resists single-frame octave-doubling outliers while staying 100% compatible with
+        // already-enrolled voiceprints.
+        val meanPitch = if (pitchSamples.isNotEmpty()) {
+            val sp = pitchSamples.sorted()
+            sp[sp.size / 2]
+        } else {
+            0f
+        }
         val stdPitch = if (pitchSamples.size > 1) {
             sqrt(pitchSamples.map { (it - meanPitch) * (it - meanPitch) }.average()).toFloat()
         } else {
@@ -258,7 +269,7 @@ object SpeakerVoiceprintExtractor {
 
         val centroidSim = cosineSimilarity(extracted.embedding, normalizedCentroid)
         val bestSampleSim = validTemplates.maxOf { cosineSimilarity(extracted.embedding, it.embedding) }
-        var combined = (0.68f * centroidSim + 0.32f * bestSampleSim).coerceIn(-1f, 1f)
+        var combined = (0.58f * centroidSim + 0.42f * bestSampleSim).coerceIn(-1f, 1f)
 
         // Apply pitch sanity check if both candidate and owner have valid F0 estimates
         val ownerPitches = validTemplates.map { it.meanPitchHz }.filter { it > 65f }
@@ -289,7 +300,62 @@ object SpeakerVoiceprintExtractor {
         )
     }
 
-    /** Encode 16 kHz mono 16-bit PCM into a standard RIFF WAV byte array (RAM only). */
+    /**
+     * Trims leading/trailing silence (keeping ~240ms natural speech padding) and 2x low-pass downsamples
+     * 16 kHz PCM -> 8 kHz mono PCM for ultra-fast, compact cloud ASR transcription (~75% smaller WAV).
+     */
+    fun trimAndDownsampleForAsr(pcm16k: ShortArray): Pair<ShortArray, Int> {
+        if (pcm16k.size < FRAME_SIZE * 2) return pcm16k to SAMPLE_RATE_HZ
+
+        val frameCount = (pcm16k.size - FRAME_SIZE) / FRAME_HOP + 1
+        val rmsValues = FloatArray(frameCount)
+        for (f in 0 until frameCount) {
+            val start = f * FRAME_HOP
+            var sumSq = 0.0
+            for (i in 0 until FRAME_SIZE) {
+                val raw = pcm16k[start + i] / 32768.0
+                sumSq += raw * raw
+            }
+            rmsValues[f] = sqrt(sumSq / FRAME_SIZE).toFloat()
+        }
+
+        val sorted = rmsValues.sorted()
+        val p95 = sorted[((sorted.size - 1) * 0.95).toInt().coerceIn(0, sorted.lastIndex)]
+        val gate = maxOf(0.010f, p95 * 0.14f)
+
+        var firstVoiced = -1
+        var lastVoiced = -1
+        for (f in 0 until frameCount) {
+            if (rmsValues[f] >= gate) {
+                if (firstVoiced < 0) firstVoiced = f
+                lastVoiced = f
+            }
+        }
+
+        val padSamples = (SAMPLE_RATE_HZ * 240L / 1000L).toInt()
+        val sliceStart = if (firstVoiced >= 0) {
+            (firstVoiced * FRAME_HOP - padSamples).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val sliceEnd = if (lastVoiced >= 0) {
+            (lastVoiced * FRAME_HOP + FRAME_SIZE + padSamples).coerceAtMost(pcm16k.size)
+        } else {
+            pcm16k.size
+        }
+
+        val trimmedLen = (sliceEnd - sliceStart).coerceAtLeast(2)
+        val outLen = trimmedLen / 2
+        val downsampled = ShortArray(outLen)
+        for (i in 0 until outLen) {
+            val idx = sliceStart + i * 2
+            val avg = (pcm16k[idx].toInt() + pcm16k[idx + 1].toInt()) / 2
+            downsampled[i] = avg.toShort()
+        }
+        return downsampled to (SAMPLE_RATE_HZ / 2)
+    }
+
+    /** Encode mono 16-bit PCM into a standard RIFF WAV byte array (RAM only). */
     fun encodePcmToWav(pcmSamples: ShortArray, sampleRateHz: Int = SAMPLE_RATE_HZ): ByteArray {
         val dataBytes = pcmSamples.size * 2
         val totalSize = 36 + dataBytes

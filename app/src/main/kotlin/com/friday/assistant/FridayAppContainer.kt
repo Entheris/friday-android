@@ -38,6 +38,7 @@ import com.friday.assistant.data.SettingsStore
 import com.friday.assistant.feature.integrations.CustomWebhookClient
 import com.friday.assistant.feature.integrations.GamingCommunityClient
 import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
+import com.friday.assistant.feature.integrations.MusicChartsClient
 import com.friday.assistant.feature.integrations.OpenMeteoWeatherClient
 import com.friday.assistant.feature.integrations.TwitchClient
 import com.friday.assistant.feature.integrations.ValorantEsportsClient
@@ -149,6 +150,7 @@ class FridayAppContainer(context: Context) {
     val worldMonitorClient = WorldMonitorClient(httpClient = fastFeedHttpClient)
     val webResearchClient = WebResearchClient(httpClient = fastFeedHttpClient)
     val gamingCommunityClient = GamingCommunityClient(httpClient = fastFeedHttpClient)
+    val musicChartsClient = MusicChartsClient(httpClient = fastFeedHttpClient)
     val twitchClient = TwitchClient(
         clientIdProvider = { secretVault.getSecret(SecretKeys.TWITCH_CLIENT_ID) },
         accessTokenProvider = { secretVault.getSecret(SecretKeys.TWITCH_ACCESS_TOKEN) },
@@ -291,6 +293,28 @@ class FridayAppContainer(context: Context) {
             deviceActions.openAppByName(appName).fold(
                 onSuccess = { ToolExecutionResult.Success(it) },
                 onFailure = { ToolExecutionResult.Failure(it.message ?: "Could not launch app") },
+            )
+        }
+
+        toolRegistry.register(
+            ToolSpec(
+                name = ToolNames.PLAY_MUSIC,
+                displayName = "Play Music (Spotify / Player)",
+                description = "Start playing or searching a song, artist, album, or playlist on Spotify, YouTube Music, or the phone's music player.",
+                category = "Device",
+                riskLevel = ToolRiskLevel.LOCAL_ACTION,
+                parameters = listOf(
+                    ToolParameter("query", "string", "Song title, artist, or playlist to play", required = true),
+                    ToolParameter("app", "string", "Optional music app name: spotify or youtube music"),
+                ),
+            ),
+        ) { args ->
+            deviceActions.playMusic(
+                query = args["query"].orEmpty(),
+                appHint = args["app"].orEmpty(),
+            ).fold(
+                onSuccess = { ToolExecutionResult.Success(it) },
+                onFailure = { ToolExecutionResult.Failure(it.message ?: "Could not play music") },
             )
         }
 
@@ -670,6 +694,32 @@ class FridayAppContainer(context: Context) {
             val snap = gamingCommunityClient.fetchSnapshot()
             _latestGamingSnapshot.value = snap
             ToolExecutionResult.Success(snap.toBriefingText(args["topic"].orEmpty()))
+        }
+
+        toolRegistry.register(
+            ToolSpec(
+                name = ToolNames.MUSIC_CHARTS,
+                displayName = "Spotify & Music Charts",
+                description = "Fetch live ranked Spotify Daily Top Songs (with daily stream counts and chart date) or Apple Music Top Songs for Philippines, Global, US, UK, Japan, Korea, and more.",
+                category = "Integrations",
+                riskLevel = ToolRiskLevel.EXTERNAL_NETWORK,
+                optInKey = OptInKeys.WEB_SEARCH,
+                parameters = listOf(
+                    ToolParameter("country", "string", "Country or region: philippines (default), global, us, uk, japan, korea, etc."),
+                    ToolParameter("platform", "string", "Platform: spotify (default) or apple_music"),
+                    ToolParameter("limit", "string", "Number of ranked songs to return (default 10, max 25)"),
+                ),
+            ),
+        ) { args ->
+            val limit = args["limit"]?.toIntOrNull()?.coerceIn(1, 25) ?: 10
+            musicChartsClient.fetchTopSongs(
+                country = args["country"].orEmpty().ifBlank { "philippines" },
+                platform = args["platform"].orEmpty().ifBlank { "spotify" },
+                limit = limit,
+            ).fold(
+                onSuccess = { snap -> ToolExecutionResult.Success(snap.toBriefingText(limit)) },
+                onFailure = { ToolExecutionResult.Failure(it.message ?: "Music charts lookup failed") },
+            )
         }
 
         toolRegistry.register(

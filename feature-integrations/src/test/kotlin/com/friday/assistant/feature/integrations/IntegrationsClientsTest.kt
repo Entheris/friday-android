@@ -477,4 +477,63 @@ class IntegrationsClientsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `music charts client parses kworb spotify philippines daily table and falls back to apple music on 503`() = runTest {
+        val kworbHtml = """
+            <html><body>
+            <span class="pagetitle">Spotify Daily Chart - Philippines - 2026/12/10 | <a href="ph_daily_totals.html">Totals</a></span>
+            <table class="sortable" id="spotifydaily"><tbody>
+            <tr class="d2"><td class="np">1</td><td class="np">+1</td><td class="text mp"><div><a href="../artist/1.html">GDEE</a> - <a href="../track/a.html">Alice</a></div></td><td>22</td><td>1</td><td>(x1)</td><td>1,424,366</td><td>+67,821</td></tr>
+            <tr><td class="np">2</td><td class="np">-1</td><td class="text mp"><div><a href="../artist/2.html">Cup of Joe</a>, <a href="../artist/3.html">Janine</a> - <a href="../track/b.html">Tingin &amp; Multo</a></div></td><td>63</td><td>1</td><td>(x39)</td><td>1,270,435</td><td>-12,000</td></tr>
+            </tbody></table>
+            </body></html>
+        """.trimIndent()
+
+        val appleJson = """
+            {
+              "feed": {
+                "updated": "Sat, 12 Dec 2026 18:33:12 +0000",
+                "results": [
+                  { "artistName": "Cup of Joe", "name": "Multo" },
+                  { "artistName": "Dionela", "name": "Marilag" }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val server = MockWebServer()
+        // 1) Primary Spotify Philippines succeeds
+        server.enqueue(MockResponse().setResponseCode(200).setBody(kworbHtml))
+        // 2) Spotify Global 503 -> automatic Apple Music fallback succeeds
+        server.enqueue(MockResponse().setResponseCode(503))
+        server.enqueue(MockResponse().setResponseCode(200).setBody(appleJson))
+        server.start()
+        try {
+            val client = MusicChartsClient(
+                kworbBaseUrl = server.url("/").toString(),
+                appleMusicBaseUrl = server.url("/").toString(),
+            )
+            val phRes = client.fetchTopSongs(country = "philippines", platform = "spotify", limit = 10, forceRefresh = true)
+            assertTrue("Expected PH Spotify parse success: ${phRes.exceptionOrNull()}", phRes.isSuccess)
+            val phSnap = phRes.getOrThrow()
+            assertEquals("Spotify Daily Top Songs", phSnap.platformLabel)
+            assertEquals("Philippines", phSnap.countryLabel)
+            assertEquals("2026-12-10", phSnap.chartDateIso)
+            assertEquals(2, phSnap.entries.size)
+            assertEquals("Alice", phSnap.entries[0].title)
+            assertEquals("GDEE", phSnap.entries[0].artist)
+            assertEquals("1,424,366", phSnap.entries[0].dailyStreams)
+            assertEquals("Cup of Joe, Janine", phSnap.entries[1].artist)
+            assertEquals("Tingin & Multo", phSnap.entries[1].title)
+
+            val fallbackRes = client.fetchTopSongs(country = "global", platform = "spotify", limit = 5, forceRefresh = true)
+            assertTrue("Expected Apple Music fallback success: ${fallbackRes.exceptionOrNull()}", fallbackRes.isSuccess)
+            val fbSnap = fallbackRes.getOrThrow()
+            assertEquals("Apple Music Top Songs", fbSnap.platformLabel)
+            assertEquals("Multo", fbSnap.entries.first().title)
+        } finally {
+            server.shutdown()
+        }
+    }
 }
