@@ -7,7 +7,7 @@ All notable changes, verified test status, and known limitations for FRIDAY are 
 ### Eliminated "Ran Out of Tool Steps" Error
 - **Guaranteed Tool-Free Final Synthesis (`FridayBrain.kt`):**
   - Previously, multi-step follow-up questions (such as `"I need a specific time"` triggering 4 consecutive `web_research` rounds) hit `MAX_TOOL_ROUNDS = 4` and discarded all retrieved data with a red `"I ran out of tool steps before finishing"` error card.
-  - Raised `MAX_TOOL_ROUNDS` to `5`, added a prompt rule against redundant search loops, and added a guaranteed **tool-free final synthesis turn** passing all collected tool rounds so FRIDAY always produces a clear, grounded answer instead of an error card.
+  - Added a prompt rule against redundant search loops (`MAX_TOOL_ROUNDS = 3`) and a guaranteed **pure-text final synthesis turn** (flattening all retrieved tool findings with empty `priorToolRounds` so Gemini never returns HTTP 400 when `tools` is omitted), guaranteeing FRIDAY always delivers a clear, grounded answer instead of an error card.
 
 ### Overhauled Hands-Free "Hey FRIDAY" Wake Word Reliability
 - **Full-Phrase Burst Capture + Hybrid On-Device Phrase Verification (`WakeWordEngine.kt`, `WakeWordMatcher`):**

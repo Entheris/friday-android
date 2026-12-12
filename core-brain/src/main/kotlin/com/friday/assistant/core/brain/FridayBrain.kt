@@ -541,18 +541,31 @@ class FridayBrain(
             }
         }
 
-        // Final guaranteed synthesis pass: if the model spent all tool rounds gathering evidence,
-        // run ONE tool-free turn so FRIDAY ALWAYS delivers a grounded answer instead of an error card.
+        // Final guaranteed synthesis pass: flatten all collected tool outcomes into a pure-text prompt
+        // with empty priorToolRounds (Gemini REST API rejects functionCall/functionResponse history when `tools` is omitted!).
         onStatusUpdate("Synthesizing verified answer, $nickname…")
+        val gatheredEvidence = rounds.flatMap { it.outcomes }
+            .filter { it.outputText.isNotBlank() }
+            .mapIndexed { idx, outcome ->
+                "[Check ${idx + 1}: ${outcome.toolName}${if (outcome.isError) " (error)" else ""}]\n${outcome.outputText.take(1400)}"
+            }
+            .joinToString("\n\n")
+        val synthesisPrompt = buildString {
+            appendLine("The user asked: \"$userPrompt\"")
+            appendLine()
+            appendLine("Verified live tool results already retrieved:")
+            appendLine(gatheredEvidence.ifBlank { "(No detailed snippets returned.)" })
+            appendLine()
+            append("Give a crisp, direct, honest FRIDAY answer grounded strictly in the verified results above. If the sources give a time window (e.g. late evening to pre-dawn) rather than an exact single minute, state the exact dates/hours reported and note plainly that no narrower minute-level clock time was listed.")
+        }
         val finalSynthesis = engine.generate(
             ReasoningRequest(
-                systemPrompt = systemPrompt +
-                    "\nAll tool calls for this turn are now complete. Synthesize the clearest, most specific answer directly from the retrieved tool results above. If a specific clock hour or detail wasn't explicitly reported in the sources, state the exact range/window that WAS reported and note plainly that no narrower minute-level time was published.",
+                systemPrompt = systemPrompt,
                 history = history,
-                userPrompt = userPrompt,
-                visualFrame = visualFrame,
-                audioClip = audioClip,
-                priorToolRounds = rounds,
+                userPrompt = synthesisPrompt,
+                visualFrame = null,
+                audioClip = null,
+                priorToolRounds = emptyList(),
                 toolRegistry = ToolRegistry(),
                 policyContext = policyContext,
             ),
@@ -703,6 +716,6 @@ class FridayBrain(
     }
 
     companion object {
-        private const val MAX_TOOL_ROUNDS = 5
+        private const val MAX_TOOL_ROUNDS = 3
     }
 }

@@ -595,6 +595,14 @@ class FridayBrainAndEnginesTest {
                         modelUsed = "loop-test",
                     )
                 } else {
+                    assertTrue(
+                        "Tool-free synthesis pass MUST omit priorToolRounds so Gemini never returns HTTP 400",
+                        request.priorToolRounds.isEmpty(),
+                    )
+                    assertTrue(
+                        "Synthesis prompt must carry retrieved evidence",
+                        request.userPrompt.contains("Geminids peak"),
+                    )
                     EngineResponse.FinalText(
                         text = "The Geminids peak between 10:00 PM Monday and 4:00 AM Tuesday PHT, sir.",
                         modelUsed = "loop-test-synthesis",
@@ -617,6 +625,6 @@ class FridayBrainAndEnginesTest {
         val msg = (result as BrainTurnResult.Completed).assistantMessage
         assertFalse("Must NOT return an error card after synthesis pass", msg.isError)
         assertTrue("Expected synthesized peak time answer: ${msg.content}", msg.content.contains("10:00 PM"))
-        assertEquals(5, msg.toolTrace.size)
+        assertEquals(3, msg.toolTrace.size)
     }
 }
