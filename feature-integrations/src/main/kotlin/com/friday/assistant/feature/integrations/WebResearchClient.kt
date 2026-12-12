@@ -1,5 +1,6 @@
 package com.friday.assistant.feature.integrations
 
+import com.friday.assistant.core.common.FreshnessTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -106,12 +107,14 @@ class WebResearchClient(
             }
             val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xml))
             val items = doc.getElementsByTagName("item")
-            val lines = mutableListOf<String>()
-            for (i in 0 until minOf(items.length, 6)) {
+            val parsed = mutableListOf<Pair<Long, String>>()
+            for (i in 0 until minOf(items.length, 10)) {
                 val el = items.item(i) as? Element ?: continue
                 val title = HtmlSanitizer.cleanHtml(el.getElementsByTagName("title").item(0)?.textContent.orEmpty())
                 if (title.isBlank()) continue
                 val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent?.trim().orEmpty()
+                val pubMs = FreshnessTimeFormatter.parseToEpochMillis(pubDate)
+                val age = FreshnessTimeFormatter.formatRelativeAgo(pubMs).ifBlank { pubDate.take(16) }
                 val source = HtmlSanitizer.cleanHtml(el.getElementsByTagName("source").item(0)?.textContent.orEmpty())
                 val rawDesc = HtmlSanitizer.cleanHtml(el.getElementsByTagName("description").item(0)?.textContent.orEmpty())
                 val usefulSnippet = if (rawDesc.length > title.length + 25) {
@@ -119,10 +122,12 @@ class WebResearchClient(
                 } else {
                     ""
                 }
-                val meta = listOf(source, pubDate.take(16)).filter { it.isNotBlank() }.joinToString(" · ")
-                lines.add(if (meta.isNotBlank()) "- $title ($meta)$usefulSnippet" else "- $title$usefulSnippet")
+                val meta = listOf(source, age).filter { it.isNotBlank() }.joinToString(" · ")
+                val line = if (meta.isNotBlank()) "- $title ($meta)$usefulSnippet" else "- $title$usefulSnippet"
+                parsed.add(pubMs to line)
             }
-            if (lines.isEmpty()) "" else "Verified live sources for \"$query\":\n" + lines.joinToString("\n")
+            val lines = parsed.sortedByDescending { it.first }.take(6).map { it.second }
+            if (lines.isEmpty()) "" else "Verified latest live sources for \"$query\" (newest first):\n" + lines.joinToString("\n")
         }
     }
 

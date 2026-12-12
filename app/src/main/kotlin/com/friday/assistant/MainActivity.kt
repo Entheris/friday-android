@@ -131,6 +131,8 @@ class MainActivity : ComponentActivity() {
                             onClearVisualFrame = viewModel::clearVisualFrame,
                             onNewChat = viewModel::startFreshConversation,
                             onOpenTab = viewModel::selectTab,
+                            onToggleTelemetry = viewModel::toggleTelemetryDrawer,
+                            onRefreshTelemetry = viewModel::refreshTelemetry,
                             onConfirmDecision = viewModel::resolveConfirmation,
                             onDismissBanner = viewModel::dismissBanner,
                         )
@@ -214,6 +216,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshCapabilities()
+        viewModel.refreshTelemetry()
     }
 
     override fun onNewIntent(intent: Intent) {

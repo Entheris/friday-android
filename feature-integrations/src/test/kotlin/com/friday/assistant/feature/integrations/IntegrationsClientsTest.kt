@@ -440,4 +440,41 @@ class IntegrationsClientsTest {
         assertTrue("Should not cut mid-word 'flood': $truncated", !truncated.endsWith("floo…") && !truncated.endsWith("barri…"))
         assertTrue("Should stay within budget + ellipsis: ${truncated.length}", truncated.length <= 55)
     }
+
+    @Test
+    fun `valorant live snapshot parses patch build timestamp and sorts vlr news newest first`() = runTest {
+        val server = MockWebServer()
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse = when {
+                request.path.orEmpty().contains("/version") -> MockResponse().setResponseCode(200).setBody(
+                    """{"status":200,"data":{"version":"13.11.00","branch":"release-13.11","buildDate":"2026-11-24T12:00:00Z"}}""",
+                )
+                request.path.orEmpty().contains("/rss") -> MockResponse().setResponseCode(200).setBody(
+                    """<?xml version="1.0"?><rss version="2.0"><channel>
+                        <item><title>Older Roster Rumor</title><description>Old summary</description><pubDate>Tue, 08 Dec 2026 08:00:00 GMT</pubDate></item>
+                        <item><title>Latest VCT Match Recap</title><description>Fresh summary</description><pubDate>Sat, 12 Dec 2026 10:00:00 GMT</pubDate></item>
+                    </channel></rss>""",
+                )
+                else -> MockResponse().setResponseCode(200).setBody("""{"data":{"segments":[]}}""")
+            }
+        }
+        server.start()
+        try {
+            val client = ValorantEsportsClient(
+                endpointUrlProvider = { "" },
+                apiKeyProvider = { null },
+                publicUpcomingFallbackUrl = server.url("/upcoming").toString(),
+                publicResultsFallbackUrl = "",
+                gameVersionUrl = server.url("/version").toString(),
+                vlrNewsRssUrl = server.url("/rss").toString(),
+            )
+            val snap = client.fetchLiveSnapshot(forceRefresh = true).getOrThrow()
+            assertEquals("13.11.00", snap.patchVersion)
+            assertTrue("Expected patch build timestamp parsed", snap.patchBuildTimestampMs > 0L)
+            assertEquals("Latest VCT Match Recap", snap.items.first().title)
+            assertTrue(snap.items[0].publishedAtMs > snap.items[1].publishedAtMs)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

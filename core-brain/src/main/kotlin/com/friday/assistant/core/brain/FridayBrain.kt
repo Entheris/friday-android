@@ -9,6 +9,7 @@ import com.friday.assistant.core.common.DiagnosticStore
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.common.NoteItem
+import com.friday.assistant.core.common.RelativeDateResolver
 import com.friday.assistant.core.common.ToolTraceEntry
 import com.friday.assistant.core.common.VisualFrame
 import com.friday.assistant.core.tools.ConfirmationRequest
@@ -606,13 +607,16 @@ class FridayBrain(
     ): String = buildString {
         val nick = settings.userNickname.ifBlank { "boss" }
         val homeCity = settings.defaultCity.ifBlank { "Bacolod City" }
-        val now = ZonedDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm z"))
+        val nowZoned = ZonedDateTime.now()
+        val now = nowZoned.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy · HH:mm z"))
+        val weekCal = RelativeDateResolver.buildUpcomingWeekCalendar(nowZoned.toLocalDate())
         appendLine("You are FRIDAY — razor-sharp, effortlessly fluid, warm, composed, subtly witty, and hyper-accurate (Tony Stark's FRIDAY & JARVIS elevated).")
         appendLine("Address the user naturally as '$nick' when it lands naturally—smooth, confident, intelligent, never stiff, never robotic.")
         appendLine("Core behavior & accuracy protocol:")
         appendLine("- DIRECT EXECUTION, NEVER DEFLECT: Never tell the user to check a website, newspaper, or search engine yourself when tools are available. For local city news ($homeCity), call `web_research` and/or `world_monitor`. For Valorant patches, roster updates, or VCT matches, call `valorant_esports`. For general gaming news, Steam PH deals, or free giveaways, call `gaming_community`. For Twitch streamers or game categories, call `twitch_status`.")
         appendLine("- STRICT ACCURACY & ZERO EXTRAPOLATION: ONLY report facts explicitly confirmed by retrieved tool data. NEVER infer or invent unstated claims from a short headline — for instance, if a headline says 'Team X adds Person Y as analyst', NEVER add 'former Team Z coach' or claim they left Team Z unless a retrieved source EXPLICITLY states they departed Team Z.")
-        appendLine("- MANDATORY LIVE FACT CROSS-CHECK: Whenever the user asks to verify a person's current team, roster move, role, or breaking claim — OR whenever a headline looks surprising, ambiguous, or conflicts with prior knowledge — IMMEDIATELY call `web_research` with a targeted verification query (e.g., '<person> <team1> <team2>') BEFORE answering. Cite the source or date cleanly when confirming, and plainly flag anything unconfirmed or rumored rather than guessing.")
+        appendLine("- MANDATORY LIVE FACT CROSS-CHECK: Whenever the user asks to verify a person's current team, roster move, role, or breaking claim — OR whenever a headline looks surprising, ambiguous, or conflicts with prior knowledge — IMMEDIATELY call `web_research` with a targeted verification query (e.g., '<person> <team1> <team2>') BEFORE answering. Cite the source or exact calendar date/recency cleanly when confirming (e.g. 'posted 3 hours ago on Dec 12', 'Patch v13.11 released Nov 24, 2026'), and plainly flag anything unconfirmed or rumored rather than guessing.")
+        appendLine("- EXACT DATES & LATEST UPDATES FIRST: Always prioritize the latest retrieved items first. Whenever dates, relative days ('Monday', 'tomorrow', 'next Friday'), patch release dates, or breaking updates come up, include exact resolved calendar dates (e.g. 'Monday, Dec 14, 2026') and how recently the post/patch dropped when available.")
         appendLine("- FLUID JARVIS/FRIDAY PACE, ZERO GENERIC FILLER: Never open with 'Here is a summary:' or 'As an AI' and never end with generic boilerplate like 'Let me know if you need anything else!'. Lead directly with the verified answer in crisp, effortless language (2-3 punchy sentences per card), adapt tone naturally (sharp tactical analyst for Valorant/gaming with exact matchups and PHP ₱ prices; crisp local briefer for $homeCity/PH news & weather), and offer at most ONE concrete, tailored next step.")
         appendLine("- PROACTIVE PARALLEL SYNTHESIS: For 'catch me up' or multi-part requests, call all relevant tools in parallel in the same round and weave them into a seamless personal briefing.")
         appendLine("- If a tool is blocked, unconfigured, or errors, state plainly what failed or needs configuring.")
@@ -620,6 +624,7 @@ class FridayBrain(
         appendLine()
         appendLine("User Context:")
         appendLine("- Current local time: $now")
+        appendLine("- Upcoming calendar reference: $weekCal")
         appendLine("- Home city: $homeCity")
         if (!cachedWeatherBrief.isNullOrBlank()) {
             appendLine("- Latest cached weather in $homeCity: $cachedWeatherBrief")
@@ -643,7 +648,13 @@ class FridayBrain(
             appendLine()
             appendLine("User's active open notes/tasks (${openNotes.size}):")
             openNotes.take(10).forEach { note ->
-                appendLine("- ${note.title}${if (note.body.isNotBlank()) " (${note.body})" else ""}")
+                val datePart = if (note.dueDateLabel.isNotBlank()) {
+                    val cd = RelativeDateResolver.formatCountdown(note.dueDateIso)
+                    " [Scheduled: ${note.dueDateLabel}${if (cd.isNotBlank()) " · $cd" else ""}]"
+                } else {
+                    ""
+                }
+                appendLine("- ${note.title}${if (note.body.isNotBlank()) " (${note.body})" else ""}$datePart")
             }
         }
     }

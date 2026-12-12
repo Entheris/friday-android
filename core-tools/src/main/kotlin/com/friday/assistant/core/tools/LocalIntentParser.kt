@@ -110,7 +110,7 @@ class LocalIntentParser {
 
         // 6. Quick notes
         NOTE_REGEX.find(raw)?.let { match ->
-            val text = match.groupValues[1].trim()
+            val text = match.groupValues[1].trim().trimEnd('.', ';')
             if (text.isNotEmpty()) {
                 return ParsedLocalIntent(
                     toolName = ToolNames.ADD_NOTE,
@@ -208,7 +208,7 @@ class LocalIntentParser {
         private val ALARM_REGEX = Regex("""(?:set\s+(?:an\s+)?alarm\s+(?:for\s+)?|wake\s+me\s+(?:up\s+)?at\s+)(\d{1,2})(?::(\d{2}))?\s*(am|pm)?""")
         private val REMEMBER_REGEX = Regex("""(?i)^remember\s+(?:that\s+)?(.+)$""")
         private val FORGET_REGEX = Regex("""(?i)^forget\s+(?:about\s+)?(.+)$""")
-        private val NOTE_REGEX = Regex("""(?i)^(?:add\s+a?\s*note|take\s+a?\s*note|note\s+down|remind\s+me\s+to)\s*[:\-]?\s*(.+)$""")
+        private val NOTE_REGEX = Regex("""(?i)^(?:add\s+a?\s*note|take\s+a?\s*note|note\s+down|remind\s+me\s+to)\s*[,:;\-\.]*\s*(.+)$""")
         private val CALC_REGEX = Regex("""^(?:calculate|compute|what\s+is|eval)\s+([0-9+\-*/().\s]+)\??$""")
         private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,32})$""")
         private val WEATHER_REGEX = Regex("""(?i)^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:in|for|at)\s+([A-Za-z\s,\-]{2,48}))?\??$""")

@@ -1,6 +1,8 @@
 package com.friday.assistant.ui.components
 
+import com.friday.assistant.core.common.ToolTraceEntry
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -80,5 +82,34 @@ class AssistantReplyParserTest {
             ReplyTopicKind.VALORANT,
             AssistantReplyParser.classifyTopic("Full Sense's coaching staff is structured differently, with cbbk handling head coaching duties."),
         )
+    }
+
+    @Test
+    fun `card freshness footer surfaces resolved note dates and valorant patch release age`() {
+        val noteFooter = buildCardFreshnessFooter(
+            section = ReplyCardSection(ReplyTopicKind.PERSONAL, "Noted — added \"meeting on Monday\" scheduled for Mon, Dec 14, 2026."),
+            messageTimestampMs = 1797078000000L,
+            toolTrace = listOf(ToolTraceEntry("add_note", "{title=meeting on Monday}", "OK", 8L)),
+        )
+        assertNotNull(noteFooter)
+        assertTrue("Expected scheduled date in footer: $noteFooter", noteFooter!!.contains("Scheduled"))
+        assertTrue("Expected encrypted vault tag: $noteFooter", noteFooter.contains("Encrypted vault"))
+
+        val valFooter = buildCardFreshnessFooter(
+            section = ReplyCardSection(ReplyTopicKind.VALORANT, "Valorant is running patch v13.11 with Red Bull Home Ground active."),
+            messageTimestampMs = 1797078000000L,
+            toolTrace = listOf(
+                ToolTraceEntry(
+                    toolName = "valorant_esports",
+                    argumentsSummary = "{}",
+                    status = "OK",
+                    durationMs = 420L,
+                    outputPreview = "Valorant Live Patch/Client: v13.11.00 (release-13.11, released Nov 24, 2026 (18d ago))",
+                ),
+            ),
+        )
+        assertNotNull(valFooter)
+        assertTrue("Expected Riot API & VLR.gg patch release label: $valFooter", valFooter!!.contains("Riot API & VLR.gg"))
+        assertTrue("Expected patch date info: $valFooter", valFooter.contains("Nov 24, 2026 (18d ago)"))
     }
 }

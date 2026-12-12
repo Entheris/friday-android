@@ -150,6 +150,10 @@ class SecurityPolicyAndParserTest {
         assertEquals(ToolNames.ADD_NOTE, note?.toolName)
         assertEquals("buy coffee beans", note?.arguments?.get("title"))
 
+        val commaNote = parser.parse("add a note, meeting on Monday.")
+        assertEquals(ToolNames.ADD_NOTE, commaNote?.toolName)
+        assertEquals("meeting on Monday", commaNote?.arguments?.get("title"))
+
         val listNotes = parser.parse("list notes")
         assertEquals(ToolNames.LIST_NOTES, listNotes?.toolName)
 

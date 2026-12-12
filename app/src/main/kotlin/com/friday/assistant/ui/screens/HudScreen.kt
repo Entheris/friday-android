@@ -100,6 +100,7 @@ import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.feature.vision.ProjectionLifecycleState
+import com.friday.assistant.ui.components.FridayTelemetryRibbon
 import com.friday.assistant.ui.components.FridayVisualizer
 import com.friday.assistant.ui.components.StructuredReplyStack
 import com.friday.assistant.ui.theme.FridayColors
@@ -123,6 +124,8 @@ fun HudScreen(
     onClearVisualFrame: () -> Unit,
     onNewChat: () -> Unit,
     onOpenTab: (FridayTab) -> Unit,
+    onToggleTelemetry: () -> Unit,
+    onRefreshTelemetry: () -> Unit,
     onConfirmDecision: (Boolean) -> Unit,
     onDismissBanner: () -> Unit,
 ) {
@@ -294,6 +297,20 @@ fun HudScreen(
             }
 
             // Dismissible frosted notice pill
+            FridayTelemetryRibbon(
+                uiState = uiState,
+                expanded = uiState.telemetryDrawerOpen,
+                onToggleExpanded = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onToggleTelemetry()
+                },
+                onRefresh = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onRefreshTelemetry()
+                },
+                modifier = Modifier.padding(bottom = 4.dp),
+            )
+
             AnimatedVisibility(
                 visible = uiState.bannerMessage != null,
                 enter = fadeIn() + expandVertically(),
@@ -825,8 +842,10 @@ private fun QuickGlanceRow(
     } else {
         "$cityShort weather"
     }
-    val favTeam = uiState.memoryFacts.firstOrNull {
-        it.key.contains("team", ignoreCase = true) || it.key.contains("valorant", ignoreCase = true)
+    val favTeam = uiState.memoryFacts.firstOrNull { fact ->
+        val k = fact.key.lowercase()
+        (k.contains("team") || k.contains("esports") || k.contains("org") || k.contains("club")) &&
+            !k.contains("agent") && !k.contains("weapon") && !k.contains("map") && !k.contains("rank")
     }?.value?.take(20)
 
     Row(
@@ -1051,6 +1070,8 @@ private fun FrostedMessageCard(message: ChatMessage) {
                 messageId = message.id,
                 rawContent = message.content,
                 isError = message.isError,
+                messageTimestampMs = message.timestampMs,
+                toolTrace = message.toolTrace,
             )
 
             if (message.toolTrace.isNotEmpty()) {

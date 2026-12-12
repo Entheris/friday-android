@@ -21,8 +21,10 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -47,6 +49,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.friday.assistant.core.common.FreshnessTimeFormatter
+import com.friday.assistant.core.common.RelativeDateResolver
+import com.friday.assistant.core.common.ToolTraceEntry
 import com.friday.assistant.ui.theme.FridayColors
 import kotlinx.coroutines.delay
 
@@ -196,6 +201,8 @@ fun StructuredReplyStack(
     messageId: String,
     rawContent: String,
     isError: Boolean,
+    messageTimestampMs: Long = 0L,
+    toolTrace: List<ToolTraceEntry> = emptyList(),
     modifier: Modifier = Modifier,
 ) {
     val parsed = remember(rawContent, isError) { AssistantReplyParser.parse(rawContent, isError) }
@@ -222,6 +229,10 @@ fun StructuredReplyStack(
                 }
             }
 
+            val cardFooter = remember(section, messageTimestampMs, toolTrace) {
+                buildCardFreshnessFooter(section, messageTimestampMs, toolTrace)
+            }
+
             AnimatedVisibility(
                 visible = visible,
                 enter = fadeIn(tween(240)) + slideInVertically(tween(240)) { it / 6 },
@@ -230,6 +241,7 @@ fun StructuredReplyStack(
                     section = section,
                     isError = isError,
                     showTopicHeader = parsed.cards.size > 1 && section.kind != ReplyTopicKind.GENERAL,
+                    footerStamp = cardFooter,
                 )
             }
         }
@@ -245,11 +257,62 @@ fun StructuredReplyStack(
     }
 }
 
+internal fun buildCardFreshnessFooter(
+    section: ReplyCardSection,
+    messageTimestampMs: Long,
+    toolTrace: List<ToolTraceEntry>,
+): String? {
+    val okTools = toolTrace.filter { it.status == "OK" || it.status == "CONFIRMED_OK" }
+    val stamp = FreshnessTimeFormatter.formatShortDateAndTime(messageTimestampMs)
+
+    // For note/reminder confirmations, surface the exact resolved calendar date & countdown right on the card!
+    val hasNoteTool = okTools.any { it.toolName == "add_note" || it.toolName == "list_notes" }
+    if (hasNoteTool || section.kind == ReplyTopicKind.PERSONAL) {
+        val resolved = RelativeDateResolver.resolve(section.text)
+        if (resolved != null) {
+            val cd = RelativeDateResolver.formatCountdown(resolved.isoDate)
+            val cdTag = if (cd.isNotBlank()) " · $cd" else ""
+            return "Scheduled ${resolved.fullLabel()}$cdTag · Encrypted vault"
+        }
+        if (okTools.isNotEmpty() && stamp.isNotBlank()) {
+            return "Encrypted local vault · $stamp"
+        }
+        return null
+    }
+
+    if (okTools.isEmpty()) return null
+
+    // Extract patch/source metadata from matching tool output preview when available
+    val sourceLabel = when (section.kind) {
+        ReplyTopicKind.WEATHER -> "Open-Meteo live"
+        ReplyTopicKind.VALORANT -> {
+            val valPreview = okTools.firstOrNull { it.toolName == "valorant_esports" }?.outputPreview.orEmpty()
+            val patchMatch = Regex("""released\s+([^\n]+?)\)(?:\n|$)""").find(valPreview)?.groupValues?.getOrNull(1)?.trim()
+            if (!patchMatch.isNullOrBlank()) "Riot API & VLR.gg · Patch $patchMatch" else "Riot API & VLR.gg"
+        }
+        ReplyTopicKind.DEALS -> "Steam PH & GamerPower live"
+        ReplyTopicKind.GAMING -> "IGN · PC Gamer · Dexerto live"
+        ReplyTopicKind.TWITCH -> "Twitch Helix live"
+        ReplyTopicKind.NEWS -> "PH & Local News live"
+        ReplyTopicKind.GENERAL -> when {
+            okTools.any { it.toolName == "get_weather" } -> "Open-Meteo live"
+            okTools.any { it.toolName == "valorant_esports" } -> "Riot API & VLR.gg"
+            okTools.any { it.toolName == "gaming_community" } -> "Steam PH & GamerPower live"
+            okTools.any { it.toolName == "web_research" || it.toolName == "world_monitor" } -> "Live web cross-check"
+            else -> null
+        }
+        ReplyTopicKind.PERSONAL -> null
+    } ?: return null
+
+    return if (stamp.isNotBlank()) "$sourceLabel · Checked $stamp" else sourceLabel
+}
+
 @Composable
 private fun TopicGlassCard(
     section: ReplyCardSection,
     isError: Boolean,
     showTopicHeader: Boolean,
+    footerStamp: String? = null,
 ) {
     val accent = when {
         isError -> FridayColors.Crimson
@@ -345,6 +408,33 @@ private fun TopicGlassCard(
                     color = if (isError) FridayColors.Crimson else FridayColors.TextPrimary,
                     modifier = Modifier.weight(1f),
                 )
+            }
+
+            if (!footerStamp.isNullOrBlank() && !isError) {
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = FridayColors.HudBorder.copy(alpha = 0.42f),
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Schedule,
+                        contentDescription = null,
+                        tint = accent.copy(alpha = 0.58f),
+                        modifier = Modifier.size(11.5.dp),
+                    )
+                    Text(
+                        text = footerStamp,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            letterSpacing = 0.25.sp,
+                        ),
+                        color = FridayColors.TextSecondary.copy(alpha = 0.58f),
+                    )
+                }
             }
         }
     }

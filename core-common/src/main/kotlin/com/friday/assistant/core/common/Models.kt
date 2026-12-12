@@ -73,8 +73,25 @@ data class NoteItem(
     val title: String,
     val body: String = "",
     val reminderTimeMs: Long? = null,
+    val dueDateIso: String = "",
+    val dueDateLabel: String = "",
     val isDone: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+data class LiveTelemetrySnapshot(
+    val batteryPercent: Int = -1,
+    val isCharging: Boolean = false,
+    val batteryTempC: Float = 0f,
+    val networkLabel: String = "Offline",
+    val isNetworkOnline: Boolean = false,
+    val availableRamGb: Float = 0f,
+    val totalRamGb: Float = 0f,
+    val freeStorageGb: Float = 0f,
+    val totalStorageGb: Float = 0f,
+    val lastResponseLatencyMs: Long = 0L,
+    val verifiedChecksSessionCount: Int = 0,
+    val capturedAtMs: Long = System.currentTimeMillis(),
 )
 
 @Serializable

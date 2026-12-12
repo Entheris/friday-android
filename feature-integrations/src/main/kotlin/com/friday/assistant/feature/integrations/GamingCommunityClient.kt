@@ -1,5 +1,6 @@
 package com.friday.assistant.feature.integrations
 
+import com.friday.assistant.core.common.FreshnessTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -23,6 +24,7 @@ data class FreeGameDrop(
     val platforms: String,
     val worth: String,
     val type: String,
+    val publishedAtMs: Long = 0L,
 )
 
 data class SteamDealItem(
@@ -46,9 +48,11 @@ data class GamingCommunitySnapshot(
         val wantNews = t.isEmpty() || (!t.contains("only free") && !t.contains("only steam"))
 
         if (wantNews && headlines.isNotEmpty()) {
-            appendLine("Gaming Community Headlines:")
+            appendLine("Gaming Community Headlines (latest first):")
             headlines.take(6).forEach { h ->
-                appendLine("- [${h.source}] ${h.title}")
+                val age = FreshnessTimeFormatter.formatRelativeAgo(h.publishedAtMs)
+                val agePart = if (age.isNotBlank()) " · $age" else ""
+                appendLine("- [${h.source}$agePart] ${h.title}")
             }
             appendLine()
         }
@@ -56,7 +60,9 @@ data class GamingCommunitySnapshot(
             appendLine("Active Free Games & Community Drops (GamerPower):")
             freeDrops.take(5).forEach { g ->
                 val worthTxt = if (g.worth.isNotBlank() && g.worth != "N/A") " (was ${g.worth})" else ""
-                appendLine("- ${g.title} [${g.platforms}]$worthTxt")
+                val age = FreshnessTimeFormatter.formatRelativeAgo(g.publishedAtMs)
+                val agePart = if (age.isNotBlank()) " · posted $age" else ""
+                appendLine("- ${g.title} [${g.platforms}]$worthTxt$agePart")
             }
             appendLine()
         }
@@ -123,8 +129,8 @@ class GamingCommunityClient(
 
             val snapshot = GamingCommunitySnapshot(
                 fetchedAtMs = System.currentTimeMillis(),
-                headlines = headlines,
-                freeDrops = freeDrops,
+                headlines = headlines.sortedByDescending { it.publishedAtMs },
+                freeDrops = freeDrops.sortedByDescending { it.publishedAtMs },
                 steamHighlights = steamItems,
                 failedSources = failures,
             )
@@ -180,11 +186,13 @@ class GamingCommunityClient(
                 val obj = el.jsonObject
                 val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
                 if (title.isBlank()) return@mapNotNull null
+                val pubRaw = obj["published_date"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 FreeGameDrop(
                     title = title,
                     platforms = obj["platforms"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifEmpty { "PC" },
                     worth = obj["worth"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
                     type = obj["type"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+                    publishedAtMs = FreshnessTimeFormatter.parseToEpochMillis(pubRaw),
                 )
             }
         }
@@ -228,7 +236,8 @@ class GamingCommunityClient(
             )
             val link = el.getElementsByTagName("link").item(0)?.textContent.orEmpty().trim()
             val pub = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim()
-            list.add(WorldHeadline(source = source, title = title, summary = desc, link = link, published = pub, category = "Gaming"))
+            val pubMs = FreshnessTimeFormatter.parseToEpochMillis(pub)
+            list.add(WorldHeadline(source = source, title = title, summary = desc, link = link, published = pub, category = "Gaming", publishedAtMs = pubMs))
         }
         return list
     }
@@ -236,7 +245,7 @@ class GamingCommunityClient(
     companion object {
         private const val CACHE_TTL_MS = 90_000L
         const val DEFAULT_STEAM_URL = "https://store.steampowered.com/api/featuredcategories?cc=ph&l=english"
-        const val DEFAULT_GAMERPOWER_URL = "https://www.gamerpower.com/api/giveaways?sort-by=popularity"
+        const val DEFAULT_GAMERPOWER_URL = "https://www.gamerpower.com/api/giveaways?sort-by=date"
         val DEFAULT_GAMING_FEEDS = listOf(
             "https://feeds.feedburner.com/ign/games-all",
             "https://www.pcgamer.com/rss/",

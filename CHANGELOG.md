@@ -2,6 +2,32 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.7.0-alpha.1] — Relative Date Auto-Resolution, Semi-Transparent Freshness Footers & Live Tactical Telemetry HUD
+
+### Smart Relative Date Resolution (Notes, Reminders & Brain Context)
+- **Automatic Relative Date Scanner (`RelativeDateResolver.kt`, `Models.kt`, `LocalIntentParser.kt`, `FridayAppContainer.kt`, `FridayViewModel.kt`):**
+  - Automatically scans vague dates and times inside notes/reminders (`"add a note, meeting on Monday."` → **`Mon, Dec 14, 2026 (in 2d)`**; `"add a note, dentist next Friday at 3pm"` → **`Fri, Dec 18, 2026 · 3:00 PM (in 6d)`**; plus `tomorrow`, `day after tomorrow`, `in N days/weeks`, `this weekend`, and explicit month/day with year rollover).
+  - Stores resolved `dueDateIso` and `dueDateLabel` directly on encrypted `NoteItem` records (backward-compatible with existing stored notes), renders a dedicated calendar date + countdown pill and `Added` stamp at the bottom of every note card in `MemoryVaultScreen.kt`, and injects a live 7-day calendar reference into `FridayBrain.kt` so FRIDAY stays date-accurate across every conversation.
+
+### Latest-First Feeds & Semi-Transparent Card Freshness Footers
+- **Unified Timestamp Parser & Relative Age Formatter (`FreshnessTimeFormatter.kt`, `WorldMonitorClient.kt`, `ValorantEsportsClient.kt`, `GamingCommunityClient.kt`, `WebResearchClient.kt`, `OpenMeteoWeatherClient.kt`):**
+  - Parses RFC-1123 RSS, ISO-8601, and GamerPower timestamps across all live integrations, sorts headlines, Valorant VLR news, Google News PH results, and GamerPower giveaways (`sort-by=date`) **strictly newest-first**, and exposes structured `ValorantLiveSnapshot` patch release dates (`v13.11.00.6022148`, released `Nov 24, 2026 (18d ago)`).
+- **Semi-Transparent Freshness Footers on Every Update Card (`WorldMonitorScreen.kt`, `StructuredReplyCards.kt`, `MemoryVaultScreen.kt`):**
+  - Added a subtle, semi-transparent bottom metadata footer (`alpha ~0.58`) across chat reply cards, Briefing Weather / Valorant / Free PC Games / Steam PH / News cards, and encrypted Notes/Memory cards showing exact live provenance, how many minutes/hours/days ago updates or patches were posted, or exact scheduled dates & countdowns.
+
+### Stark-Style Live Tactical Systems Telemetry HUD
+- **Collapsible Live Telemetry Micro-Pill & Frosted 2×2 Systems Overlay (`DeviceTelemetryProbe.kt`, `FridayTelemetryRibbon.kt`, `HudScreen.kt`):**
+  - Added a whisper-thin semi-transparent telemetry strip beneath the HUD top bar displaying 100% real Android hardware telemetry (`battery %`, `battery °C`, active network transport `Wi-Fi / Cellular / Offline`, live free RAM, and real last AI response latency).
+  - Tapping expands a frosted **Tactical Systems Telemetry** drawer showing real Power & Thermals, RAM utilization, Internal Storage headroom, Link status, active Gemini model, voice pack, and live verified-check session counter.
+
+### Verified Results (`47` Unit Tests + Live Galaxy S24 Hardware Suite)
+- **Automated Unit Tests:** `47` unique JUnit tests passed (`0` failures) across all 9 modules (including new tests for `RelativeDateResolver`, `FreshnessTimeFormatter`, comma-prefixed note parsing, `ValorantLiveSnapshot` newest-first sorting, and per-card freshness footers).
+- **Live Galaxy S24 Hardware Verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - **Tactical Systems Telemetry HUD:** Verified both collapsed micro-pill and expanded 2×2 frosted overlay displaying live Galaxy S24 readings (`52% · 31.1°C · Wi-Fi · 2.4 GB / 7.1 GB RAM · 34 GB free · gemini-2.5-flash`).
+  - **Automatic Relative Date Notes:** Verified `"add a note, meeting on Monday."` (`17ms` local match → `Mon, Dec 14, 2026 · in 2d`) and `"add a note, dentist next Friday at 3pm"` (`15ms` → `Fri, Dec 18, 2026 · 3:00 PM · in 6d`) in both chat cards and Memory Vault, then cleaned up synthetic test items.
+  - **Valorant Patch Recency & Briefing Footers:** Verified `"when was the last valorant patch posted and what is the latest VCT news?"` (`v13.11.00.6022148`, `Nov 24, 2026 · 18d ago`) with semi-transparent `Riot API & VLR.gg` footers, newest-first Briefing VLR (`Posted Just now`, `10h ago`, `20h ago`), newest-first Free PC Games (`1d–2d ago`), Steam PH (`Updated just now`), and Bacolod & Negros headlines (`19h–22h ago`).
+  - **5-Tool Parallel `Catch me up`:** Completed in `4.0s` total with separated color-coded cards + semi-transparent freshness footers on every card and zero wasted Gemini TTS 429 retries thanks to the new cooldown cache.
+
 ## [1.6.1-alpha.1] — Full-Suite Hardware Audit Polish, Clean RSS Entity Sanitizer & Instant TTS Quota Cooldown
 
 ### Fixes & Polish Discovered via Exhaustive Live Galaxy S24 Testing

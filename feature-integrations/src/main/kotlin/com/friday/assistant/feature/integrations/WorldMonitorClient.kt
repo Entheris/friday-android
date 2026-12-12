@@ -1,5 +1,6 @@
 package com.friday.assistant.feature.integrations
 
+import com.friday.assistant.core.common.FreshnessTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -19,6 +20,7 @@ data class WorldHeadline(
     val link: String,
     val published: String,
     val category: String,
+    val publishedAtMs: Long = 0L,
 )
 
 data class WorldMonitorSnapshot(
@@ -34,9 +36,11 @@ data class WorldMonitorSnapshot(
             }
             return@buildString
         }
-        appendLine("Live World Monitor Headlines (${headlines.size} fetched):")
+        appendLine("Live World Monitor Headlines (${headlines.size} fetched, newest first):")
         headlines.take(maxItems).forEachIndexed { index, item ->
-            appendLine("${index + 1}. [${item.category} / ${item.source}] ${item.title}")
+            val age = FreshnessTimeFormatter.formatRelativeAgo(item.publishedAtMs)
+            val ageTag = if (age.isNotBlank()) " · $age" else ""
+            appendLine("${index + 1}. [${item.category} / ${item.source}$ageTag] ${item.title}")
             if (item.summary.isNotBlank()) {
                 appendLine("   ${HtmlSanitizer.truncateCleanly(item.summary, 160)}")
             }
@@ -87,9 +91,15 @@ class WorldMonitorClient(
                     .onFailure { failures.add("$url (${it.message ?: "error"})") }
             }
 
+            val categoryOrder = mapOf("Bacolod & Negros" to 0, "Philippines" to 1, "Asia & World" to 2)
+            val sortedHeadlines = allHeadlines.sortedWith(
+                compareBy<WorldHeadline> { categoryOrder[it.category] ?: 3 }
+                    .thenByDescending { it.publishedAtMs },
+            )
+
             WorldMonitorSnapshot(
                 fetchedAtMs = System.currentTimeMillis(),
-                headlines = allHeadlines,
+                headlines = sortedHeadlines,
                 failedSources = failures,
             )
         }
@@ -121,7 +131,8 @@ class WorldMonitorClient(
             val desc = HtmlSanitizer.truncateCleanly(HtmlSanitizer.cleanHtml(childText(el, "description")), 220)
             val link = childText(el, "link")
             val pub = childText(el, "pubDate")
-            results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category))
+            val pubMs = FreshnessTimeFormatter.parseToEpochMillis(pub)
+            results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category, pubMs))
         }
 
         // Atom <entry> nodes if RSS yielded nothing
@@ -138,7 +149,8 @@ class WorldMonitorClient(
                 val linkEl = el.getElementsByTagName("link").item(0) as? Element
                 val link = linkEl?.getAttribute("href").orEmpty().ifBlank { childText(el, "link") }
                 val pub = childText(el, "updated").ifBlank { childText(el, "published") }
-                results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category))
+                val pubMs = FreshnessTimeFormatter.parseToEpochMillis(pub)
+                results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category, pubMs))
             }
         }
 

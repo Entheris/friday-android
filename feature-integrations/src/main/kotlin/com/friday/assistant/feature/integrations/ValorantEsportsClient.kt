@@ -1,5 +1,6 @@
 package com.friday.assistant.feature.integrations
 
+import com.friday.assistant.core.common.FreshnessTimeFormatter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -18,6 +19,23 @@ import org.w3c.dom.Element
 import java.io.ByteArrayInputStream
 import java.util.concurrent.TimeUnit
 import javax.xml.parsers.DocumentBuilderFactory
+
+data class ValorantNewsItem(
+    val title: String,
+    val summary: String = "",
+    val publishedAtMs: Long = 0L,
+    val source: String = "VLR.gg",
+    val isMatch: Boolean = false,
+)
+
+data class ValorantLiveSnapshot(
+    val patchVersion: String = "",
+    val patchBranch: String = "",
+    val patchBuildDateIso: String = "",
+    val patchBuildTimestampMs: Long = 0L,
+    val items: List<ValorantNewsItem> = emptyList(),
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+)
 
 /**
  * Zero-config Valorant Updates & Esports adapter.
@@ -47,6 +65,66 @@ class ValorantEsportsClient(
     private var lastCacheAtMs: Long = 0L
     @Volatile
     private var lastCacheValue: String? = null
+    @Volatile
+    private var lastSnapshot: ValorantLiveSnapshot? = null
+
+    suspend fun fetchLiveSnapshot(forceRefresh: Boolean = false): Result<ValorantLiveSnapshot> = withContext(Dispatchers.IO) {
+        val existing = lastSnapshot
+        if (!forceRefresh && existing != null && (System.currentTimeMillis() - existing.fetchedAtMs) < CACHE_TTL_MS) {
+            return@withContext Result.success(existing)
+        }
+        coroutineScope {
+            val versionDeferred = async {
+                if (gameVersionUrl.isNotBlank()) runCatching { fetchLiveGameVersionInfo() }.getOrNull() else null
+            }
+            val newsDeferred = async {
+                if (vlrNewsRssUrl.isNotBlank()) runCatching { fetchVlrNewsItems("") }.getOrDefault(emptyList()) else emptyList()
+            }
+            val upcomingDeferred = async {
+                if (publicUpcomingFallbackUrl.isNotBlank()) fetchSingleEndpoint(publicUpcomingFallbackUrl, "", "").getOrNull() else null
+            }
+            val resultsDeferred = async {
+                if (publicResultsFallbackUrl.isNotBlank()) fetchSingleEndpoint(publicResultsFallbackUrl, "", "").getOrNull() else null
+            }
+
+            val vInfo = versionDeferred.await()
+            val newsItems = newsDeferred.await()
+            val matchItems = buildList {
+                listOfNotNull(upcomingDeferred.await(), resultsDeferred.await())
+                    .filter { !it.contains("no Valorant matches", ignoreCase = true) }
+                    .forEach { block ->
+                        block.lineSequence()
+                            .map { it.trim().removePrefix("- ").trim() }
+                            .filter { it.isNotBlank() }
+                            .take(2)
+                            .forEach { line ->
+                                add(
+                                    ValorantNewsItem(
+                                        title = line,
+                                        publishedAtMs = System.currentTimeMillis(),
+                                        source = "VCT Live",
+                                        isMatch = true,
+                                    ),
+                                )
+                            }
+                    }
+            }
+            val combinedItems = (newsItems.sortedByDescending { it.publishedAtMs }.take(4) + matchItems).take(6)
+            if (vInfo == null && combinedItems.isEmpty()) {
+                return@coroutineScope Result.failure(IllegalStateException("Could not load live Valorant snapshot."))
+            }
+            val snap = ValorantLiveSnapshot(
+                patchVersion = vInfo?.first.orEmpty(),
+                patchBranch = vInfo?.second.orEmpty(),
+                patchBuildDateIso = vInfo?.third.orEmpty(),
+                patchBuildTimestampMs = vInfo?.let { FreshnessTimeFormatter.parseToEpochMillis(it.third) } ?: 0L,
+                items = combinedItems,
+                fetchedAtMs = System.currentTimeMillis(),
+            )
+            lastSnapshot = snap
+            Result.success(snap)
+        }
+    }
 
     suspend fun fetchMatches(teamFilter: String = "", focus: String = "all", forceRefresh: Boolean = false): Result<String> = withContext(Dispatchers.IO) {
         val rawUrl = endpointUrlProvider().trim()
@@ -129,33 +207,42 @@ class ValorantEsportsClient(
         }
     }
 
-    private fun fetchLiveGameVersion(): String {
+    private fun fetchLiveGameVersionInfo(): Triple<String, String, String>? {
         val req = Request.Builder()
             .url(gameVersionUrl)
-            .header("User-Agent", "FRIDAY-Android-Assistant/1.4")
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.7")
             .get()
             .build()
         return httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return ""
-            val data = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["data"]?.jsonObject ?: return ""
+            if (!resp.isSuccessful) return null
+            val data = json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject["data"]?.jsonObject ?: return null
             val version = data["version"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val branch = data["branch"]?.jsonPrimitive?.contentOrNull.orEmpty()
-            val buildDate = data["buildDate"]?.jsonPrimitive?.contentOrNull.orEmpty().take(10)
-            if (version.isBlank()) "" else "Valorant Live Patch/Client: v$version ($branch, build $buildDate)"
+            val buildDate = data["buildDate"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            if (version.isBlank()) null else Triple(version, branch, buildDate)
         }
     }
 
-    private fun fetchVlrNewsHeadlines(filterText: String): String {
+    private fun fetchLiveGameVersion(): String {
+        val info = fetchLiveGameVersionInfo() ?: return ""
+        val (version, branch, buildDateRaw) = info
+        val ts = FreshnessTimeFormatter.parseToEpochMillis(buildDateRaw)
+        val rel = FreshnessTimeFormatter.formatRelativeAgo(ts)
+        val dateSummary = if (rel.isNotBlank()) rel else buildDateRaw.take(10)
+        return "Valorant Live Patch/Client: v$version ($branch, released $dateSummary)"
+    }
+
+    private fun fetchVlrNewsItems(filterText: String): List<ValorantNewsItem> {
         val req = Request.Builder()
             .url(vlrNewsRssUrl)
-            .header("User-Agent", "FRIDAY-Android-Assistant/1.4")
+            .header("User-Agent", "FRIDAY-Android-Assistant/1.7")
             .get()
             .build()
         val xmlBytes = httpClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) return ""
+            if (!resp.isSuccessful) return emptyList()
             resp.body?.bytes() ?: ByteArray(0)
         }
-        if (xmlBytes.isEmpty()) return ""
+        if (xmlBytes.isEmpty()) return emptyList()
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             isExpandEntityReferences = false
@@ -166,8 +253,8 @@ class ValorantEsportsClient(
         val doc = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
         val items = doc.getElementsByTagName("item")
         val filter = filterText.trim().lowercase()
-        val lines = mutableListOf<String>()
-        for (i in 0 until minOf(items.length, 10)) {
+        val parsed = mutableListOf<ValorantNewsItem>()
+        for (i in 0 until minOf(items.length, 12)) {
             val el = items.item(i) as? Element ?: continue
             val title = HtmlSanitizer.cleanHtml(el.getElementsByTagName("title").item(0)?.textContent.orEmpty())
             if (title.isBlank()) continue
@@ -175,20 +262,34 @@ class ValorantEsportsClient(
                 HtmlSanitizer.cleanHtml(el.getElementsByTagName("description").item(0)?.textContent.orEmpty()),
                 200,
             )
-            val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim().take(16)
+            val pubRaw = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim()
+            val pubMs = FreshnessTimeFormatter.parseToEpochMillis(pubRaw)
             val searchable = "$title $rawDesc".lowercase()
             if (filter.isEmpty() || searchable.contains(filter)) {
-                val datePart = if (pubDate.isNotBlank()) " [$pubDate]" else ""
-                val snippetPart = if (rawDesc.isNotBlank() && !rawDesc.equals(title, ignoreCase = true)) " — $rawDesc" else ""
-                lines.add("- $title$datePart$snippetPart")
+                parsed.add(
+                    ValorantNewsItem(
+                        title = title,
+                        summary = if (rawDesc.equals(title, ignoreCase = true)) "" else rawDesc,
+                        publishedAtMs = pubMs,
+                        source = "VLR.gg",
+                        isMatch = false,
+                    ),
+                )
             }
-            if (lines.size >= 5) break
         }
-        return if (lines.isEmpty()) {
-            ""
-        } else {
-            lines.joinToString("\n") + "\n(Note: Report only what is explicitly stated above; use web_research to cross-check any implied team departure or role change.)"
+        return parsed.sortedByDescending { it.publishedAtMs }
+    }
+
+    private fun fetchVlrNewsHeadlines(filterText: String): String {
+        val items = fetchVlrNewsItems(filterText).take(5)
+        if (items.isEmpty()) return ""
+        val lines = items.map { item ->
+            val age = FreshnessTimeFormatter.formatRelativeAgo(item.publishedAtMs)
+            val datePart = if (age.isNotBlank()) " [$age]" else ""
+            val snippetPart = if (item.summary.isNotBlank()) " — ${item.summary}" else ""
+            "- ${item.title}$datePart$snippetPart"
         }
+        return lines.joinToString("\n") + "\n(Note: Report only what is explicitly stated above, citing dates/recency; use web_research to cross-check any implied team departure or role change.)"
     }
 
     private fun fetchSingleEndpoint(url: String, apiKey: String, teamFilter: String): Result<String> = runCatching {

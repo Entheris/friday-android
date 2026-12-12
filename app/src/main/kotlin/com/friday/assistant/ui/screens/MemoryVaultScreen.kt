@@ -11,22 +11,28 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -35,8 +41,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.friday.assistant.FridayUiState
+import com.friday.assistant.core.common.FreshnessTimeFormatter
+import com.friday.assistant.core.common.RelativeDateResolver
 import com.friday.assistant.ui.theme.FridayColors
 
 @Composable
@@ -164,20 +174,43 @@ fun MemoryVaultScreen(
             items(filteredFacts, key = { it.id }) { fact ->
                 Card(
                     colors = CardDefaults.cardColors(containerColor = FridayColors.HudCard),
-                    border = BorderStroke(1.dp, FridayColors.HudBorder),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(0.75.dp, FridayColors.HudBorder),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(fact.key, style = MaterialTheme.typography.titleMedium, color = FridayColors.CyanSoft)
-                            Text(fact.value, style = MaterialTheme.typography.bodyMedium, color = FridayColors.TextPrimary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(fact.key, style = MaterialTheme.typography.titleMedium, color = FridayColors.AccentSoft)
+                                Text(fact.value, style = MaterialTheme.typography.bodyMedium, color = FridayColors.TextPrimary)
+                            }
+                            IconButton(onClick = { onDeleteFact(fact.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete Fact", tint = FridayColors.Crimson)
+                            }
                         }
-                        IconButton(onClick = { onDeleteFact(fact.id) }) {
-                            Icon(Icons.Default.Delete, contentDescription = "Delete Fact", tint = FridayColors.Crimson)
+                        HorizontalDivider(thickness = 0.5.dp, color = FridayColors.HudBorder.copy(alpha = 0.4f))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                Icons.Default.Schedule,
+                                contentDescription = null,
+                                tint = FridayColors.Accent.copy(alpha = 0.58f),
+                                modifier = Modifier.size(11.dp),
+                            )
+                            Text(
+                                text = "Saved ${FreshnessTimeFormatter.formatShortDateAndTime(fact.updatedAtMs)} · Encrypted",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = FridayColors.TextSecondary.copy(alpha = 0.58f),
+                            )
                         }
                     }
                 }
@@ -204,7 +237,7 @@ fun MemoryVaultScreen(
                             newNote = ""
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = FridayColors.CyanGlow, contentColor = FridayColors.VoidBlack),
+                    colors = ButtonDefaults.buttonColors(containerColor = FridayColors.Accent, contentColor = FridayColors.OnAccent),
                 ) {
                     Text("Add")
                 }
@@ -212,25 +245,115 @@ fun MemoryVaultScreen(
         }
 
         items(uiState.notes, key = { it.id }) { note ->
+            val resolvedFallback = remember(note.id, note.title, note.body, note.dueDateLabel) {
+                if (note.dueDateLabel.isNotBlank()) {
+                    note.dueDateIso to note.dueDateLabel
+                } else {
+                    RelativeDateResolver.resolve("${note.title} ${note.body}")?.let { it.isoDate to it.fullLabel() }
+                }
+            }
+            val countdown = resolvedFallback?.first?.let { RelativeDateResolver.formatCountdown(it) }.orEmpty()
+            val addedStamp = FreshnessTimeFormatter.formatShortDateAndTime(note.createdAtMs)
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = FridayColors.HudCard),
-                border = BorderStroke(1.dp, FridayColors.HudBorder),
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(0.75.dp, FridayColors.HudBorder),
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Checkbox(checked = note.isDone, onCheckedChange = { onToggleNote(note.id) })
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(note.title, color = if (note.isDone) FridayColors.TextMuted else FridayColors.TextPrimary)
-                        if (note.body.isNotBlank()) {
-                            Text(note.body, style = MaterialTheme.typography.bodySmall, color = FridayColors.TextSecondary)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = note.isDone, onCheckedChange = { onToggleNote(note.id) })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(note.title, color = if (note.isDone) FridayColors.TextMuted else FridayColors.TextPrimary)
+                            if (note.body.isNotBlank()) {
+                                Text(note.body, style = MaterialTheme.typography.bodySmall, color = FridayColors.TextSecondary)
+                            }
+                        }
+                        IconButton(onClick = { onDeleteNote(note.id) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Delete Note", tint = FridayColors.TextMuted)
                         }
                     }
-                    IconButton(onClick = { onDeleteNote(note.id) }) {
-                        Icon(Icons.Default.Delete, contentDescription = "Delete Note", tint = FridayColors.TextMuted)
+
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = FridayColors.HudBorder.copy(alpha = 0.42f),
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (resolvedFallback != null) {
+                            Surface(
+                                color = FridayColors.Accent.copy(alpha = 0.13f),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f, fill = false),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    Icon(
+                                        Icons.Default.CalendarToday,
+                                        contentDescription = null,
+                                        tint = FridayColors.AccentSoft,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                    Text(
+                                        text = if (countdown.isNotBlank()) "${resolvedFallback.second} · $countdown" else resolvedFallback.second,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                        ),
+                                        color = FridayColors.AccentSoft,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.weight(0.01f))
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Icon(
+                                    Icons.Default.Schedule,
+                                    contentDescription = null,
+                                    tint = FridayColors.TextMuted.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(11.dp),
+                                )
+                                Text(
+                                    text = "Encrypted note",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    color = FridayColors.TextSecondary.copy(alpha = 0.58f),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (resolvedFallback != null && resolvedFallback.second.contains("·")) {
+                                "Added ${addedStamp.substringBefore(" ·")}"
+                            } else {
+                                "Added $addedStamp"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = FridayColors.TextSecondary.copy(alpha = 0.55f),
+                            maxLines = 1,
+                            softWrap = false,
+                        )
                     }
                 }
             }

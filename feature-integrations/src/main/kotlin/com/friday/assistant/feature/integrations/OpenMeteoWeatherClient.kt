@@ -22,6 +22,7 @@ data class WeatherReport(
     val condition: String,
     val todayHighC: Double?,
     val todayLowC: Double?,
+    val fetchedAtMs: Long = System.currentTimeMillis(),
 ) {
     fun toBriefString(): String = buildString {
         append("$locationLabel: ${String.format("%.1f", temperatureC)}°C (feels like ${String.format("%.1f", apparentTempC)}°C), $condition, humidity $humidityPercent%, wind ${String.format("%.1f", windKmh)} km/h.")

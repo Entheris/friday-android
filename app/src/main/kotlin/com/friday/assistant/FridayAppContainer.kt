@@ -13,6 +13,7 @@ import com.friday.assistant.core.common.DiagnosticStore
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.NoteItem
 import com.friday.assistant.core.common.OptInKeys
+import com.friday.assistant.core.common.RelativeDateResolver
 import com.friday.assistant.core.memory.AndroidKeyStoreCryptoBox
 import com.friday.assistant.core.memory.EncryptedPrefsSecretVault
 import com.friday.assistant.core.memory.EventStore
@@ -40,6 +41,7 @@ import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
 import com.friday.assistant.feature.integrations.OpenMeteoWeatherClient
 import com.friday.assistant.feature.integrations.TwitchClient
 import com.friday.assistant.feature.integrations.ValorantEsportsClient
+import com.friday.assistant.feature.integrations.ValorantLiveSnapshot
 import com.friday.assistant.feature.integrations.WeatherReport
 import com.friday.assistant.feature.integrations.WebResearchClient
 import com.friday.assistant.feature.integrations.WorldMonitorClient
@@ -48,6 +50,7 @@ import com.friday.assistant.feature.notifications.NotificationRepository
 import com.friday.assistant.feature.vision.VisualContextRepository
 import com.friday.assistant.system.AndroidDeviceActions
 import com.friday.assistant.system.DeviceCapabilitiesProbe
+import com.friday.assistant.system.DeviceTelemetryProbe
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +103,9 @@ class FridayAppContainer(context: Context) {
 
     private val _latestValorantPulse = MutableStateFlow<String?>(null)
     val latestValorantPulse: StateFlow<String?> = _latestValorantPulse.asStateFlow()
+
+    private val _latestValorantSnapshot = MutableStateFlow<ValorantLiveSnapshot?>(null)
+    val latestValorantSnapshot: StateFlow<ValorantLiveSnapshot?> = _latestValorantSnapshot.asStateFlow()
 
     val weatherClient = OpenMeteoWeatherClient()
     val worldMonitorClient = WorldMonitorClient()
@@ -159,6 +165,13 @@ class FridayAppContainer(context: Context) {
         context = appContext,
         ttsReady = voiceController.ttsAvailable.value,
     )
+
+    fun probeTelemetry(lastLatencyMs: Long = 0L, verifiedChecksSessionCount: Int = 0) =
+        DeviceTelemetryProbe.capture(
+            context = appContext,
+            lastResponseLatencyMs = lastLatencyMs,
+            verifiedChecksSessionCount = verifiedChecksSessionCount,
+        )
 
     private fun registerBuiltInTools() {
         // --- Local Device Actions ---
@@ -362,8 +375,22 @@ class FridayAppContainer(context: Context) {
         ) { args ->
             val title = args["title"]?.trim().orEmpty()
             if (title.isEmpty()) return@register ToolExecutionResult.Failure("Note title cannot be empty.")
-            eventStore.upsertNote(NoteItem(title = title, body = args["body"].orEmpty()))
-            ToolExecutionResult.Success("Noted — added \"$title\" to your personal list.")
+            val body = args["body"]?.trim().orEmpty()
+            val resolved = RelativeDateResolver.resolve("$title $body")
+            val item = NoteItem(
+                title = title,
+                body = body,
+                dueDateIso = resolved?.isoDate.orEmpty(),
+                dueDateLabel = resolved?.fullLabel().orEmpty(),
+            )
+            eventStore.upsertNote(item)
+            if (resolved != null) {
+                val countdown = RelativeDateResolver.formatCountdown(resolved.isoDate)
+                val cdTag = if (countdown.isNotBlank()) " ($countdown)" else ""
+                ToolExecutionResult.Success("Noted — added \"$title\" scheduled for ${resolved.fullLabel()}$cdTag.")
+            } else {
+                ToolExecutionResult.Success("Noted — added \"$title\" to your personal list.")
+            }
         }
 
         toolRegistry.register(
@@ -381,7 +408,13 @@ class FridayAppContainer(context: Context) {
             } else {
                 val lines = notes.take(12).joinToString("\n") { n ->
                     val box = if (n.isDone) "[x]" else "[ ]"
-                    "$box ${n.title}${if (n.body.isNotBlank()) " — ${n.body}" else ""}"
+                    val datePart = if (n.dueDateLabel.isNotBlank()) {
+                        val cd = RelativeDateResolver.formatCountdown(n.dueDateIso)
+                        " (${n.dueDateLabel}${if (cd.isNotBlank()) " · $cd" else ""})"
+                    } else {
+                        ""
+                    }
+                    "$box ${n.title}${if (n.body.isNotBlank()) " — ${n.body}" else ""}$datePart"
                 }
                 ToolExecutionResult.Success("Your notes (${notes.size}):\n$lines")
             }
@@ -655,6 +688,8 @@ class FridayAppContainer(context: Context) {
     }
 
     suspend fun refreshValorantPulseDirect(forceRefresh: Boolean = false): Result<String> {
+        val snapRes = valorantClient.fetchLiveSnapshot(forceRefresh = forceRefresh)
+        snapRes.onSuccess { _latestValorantSnapshot.value = it }
         val res = valorantClient.fetchMatches(focus = "all", forceRefresh = forceRefresh)
         res.onSuccess { _latestValorantPulse.value = it }
         return res

@@ -17,9 +17,11 @@ import com.friday.assistant.core.common.ChatMessage
 import com.friday.assistant.core.common.CustomWebhookTool
 import com.friday.assistant.core.common.DeviceCapabilities
 import com.friday.assistant.core.common.DiagnosticEvent
+import com.friday.assistant.core.common.LiveTelemetrySnapshot
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.common.NoteItem
+import com.friday.assistant.core.common.RelativeDateResolver
 import com.friday.assistant.core.common.VisualFrame
 import com.friday.assistant.core.common.VisualSource
 import com.friday.assistant.core.memory.SecretKeys
@@ -32,6 +34,7 @@ import com.friday.assistant.core.voice.SpeakerVoiceprintExtractor
 import com.friday.assistant.core.voice.TtsVoiceOption
 import com.friday.assistant.core.voice.WakeWordTemplate
 import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
+import com.friday.assistant.feature.integrations.ValorantLiveSnapshot
 import com.friday.assistant.feature.integrations.WeatherReport
 import com.friday.assistant.feature.integrations.WorldMonitorSnapshot
 import kotlinx.coroutines.async
@@ -74,7 +77,9 @@ data class FridayUiState(
     val worldMonitorSnapshot: WorldMonitorSnapshot? = null,
     val gamingSnapshot: GamingCommunitySnapshot? = null,
     val valorantPulseSummary: String? = null,
+    val valorantSnapshot: ValorantLiveSnapshot? = null,
     val latestWeather: WeatherReport? = null,
+    val telemetry: LiveTelemetrySnapshot = LiveTelemetrySnapshot(),
     val pendingConfirmation: ConfirmationRequest? = null,
     val availableTtsVoices: List<TtsVoiceOption> = emptyList(),
     val wakeWordTemplates: List<WakeWordTemplate> = emptyList(),
@@ -103,6 +108,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     val container = FridayAppContainer(application)
 
     private var pendingSession: PendingConfirmationSession? = null
+    private var lastTurnLatencyMs: Long = 0L
+    private var sessionVerifiedChecksCount: Int = 0
 
     private val _uiState = MutableStateFlow(
         FridayUiState(
@@ -131,6 +138,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         refreshCapabilities()
+        refreshTelemetry()
         refreshSecretFlags()
         loadPersistedStore()
         observeReactiveStreams()
@@ -257,6 +265,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         }
 
         viewModelScope.launch {
+            container.latestValorantSnapshot.collect { snap ->
+                _uiState.update { it.copy(valorantSnapshot = snap) }
+            }
+        }
+
+        viewModelScope.launch {
             container.diagnostics.events.collect { events ->
                 _uiState.update { it.copy(diagnosticEvents = events) }
             }
@@ -302,7 +316,17 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun toggleTelemetryDrawer() {
-        _uiState.update { it.copy(telemetryDrawerOpen = !it.telemetryDrawerOpen) }
+        val nextOpen = !_uiState.value.telemetryDrawerOpen
+        if (nextOpen) refreshTelemetry()
+        _uiState.update { it.copy(telemetryDrawerOpen = nextOpen) }
+    }
+
+    fun refreshTelemetry() {
+        val snap = container.probeTelemetry(
+            lastLatencyMs = lastTurnLatencyMs,
+            verifiedChecksSessionCount = sessionVerifiedChecksCount,
+        )
+        _uiState.update { it.copy(telemetry = snap) }
     }
 
     fun dismissBanner() {
@@ -374,6 +398,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 "${String.format("%.0f", it.temperatureC)}°C, ${it.condition}"
             }
 
+            val turnStartMs = System.currentTimeMillis()
             val turnResult = container.brain.handleUserTurn(
                 userPrompt = if (audioClip != null && text.isEmpty()) {
                     "Listen carefully to the owner's attached voice command, call any appropriate tools, and reply concisely."
@@ -392,6 +417,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     _uiState.update { it.copy(liveCaption = status) }
                 },
             )
+            lastTurnLatencyMs = (System.currentTimeMillis() - turnStartMs).coerceAtLeast(1L)
+            if (turnResult is BrainTurnResult.Completed) {
+                sessionVerifiedChecksCount += turnResult.assistantMessage.toolTrace.count { it.status == "OK" || it.status == "CONFIRMED_OK" }
+            }
+            refreshTelemetry()
 
             handleBrainResult(turnResult)
         }
@@ -937,7 +967,17 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun addNote(title: String, body: String) {
         if (title.isBlank()) return
         viewModelScope.launch {
-            container.eventStore.upsertNote(NoteItem(title = title.trim(), body = body.trim()))
+            val cleanTitle = title.trim()
+            val cleanBody = body.trim()
+            val resolved = RelativeDateResolver.resolve("$cleanTitle $cleanBody")
+            container.eventStore.upsertNote(
+                NoteItem(
+                    title = cleanTitle,
+                    body = cleanBody,
+                    dueDateIso = resolved?.isoDate.orEmpty(),
+                    dueDateLabel = resolved?.fullLabel().orEmpty(),
+                ),
+            )
             _uiState.update { it.copy(notes = container.eventStore.listNotes()) }
         }
     }
