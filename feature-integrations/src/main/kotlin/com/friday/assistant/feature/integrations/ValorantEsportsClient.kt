@@ -395,7 +395,7 @@ class ValorantEsportsClient(
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 60_000L
+        private const val CACHE_TTL_MS = 120_000L
         const val DEFAULT_PUBLIC_UPCOMING_URL = "https://vlrggapi.vercel.app/match?q=upcoming"
         const val DEFAULT_PUBLIC_RESULTS_URL = "https://vlrggapi.vercel.app/match?q=results"
         const val DEFAULT_GAME_VERSION_URL = "https://valorant-api.com/v1/version"

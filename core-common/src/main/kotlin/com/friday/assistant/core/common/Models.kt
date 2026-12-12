@@ -54,6 +54,19 @@ data class ChatMessage(
     val attachmentSummary: String? = null,
     val modelUsed: String? = null,
     val isError: Boolean = false,
+    val sessionId: String = DEFAULT_SESSION_ID,
+) {
+    companion object {
+        const val DEFAULT_SESSION_ID = "default"
+    }
+}
+
+@Serializable
+data class ChatSessionSummary(
+    val id: String,
+    val title: String,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val messageCount: Int = 0,
 )
 
 @Serializable

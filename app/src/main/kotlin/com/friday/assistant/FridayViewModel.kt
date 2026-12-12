@@ -14,6 +14,7 @@ import com.friday.assistant.core.common.AssistantSettings
 import com.friday.assistant.core.common.AssistantState
 import com.friday.assistant.core.common.AudioClip
 import com.friday.assistant.core.common.ChatMessage
+import com.friday.assistant.core.common.ChatSessionSummary
 import com.friday.assistant.core.common.CustomWebhookTool
 import com.friday.assistant.core.common.DeviceCapabilities
 import com.friday.assistant.core.common.DiagnosticEvent
@@ -50,6 +51,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class FridayTab {
     HUD,
@@ -66,6 +68,8 @@ data class FridayUiState(
     val statusSubtext: String = "",
     val amplitude: Float = 0f,
     val messages: List<ChatMessage> = emptyList(),
+    val activeSessionId: String = ChatMessage.DEFAULT_SESSION_ID,
+    val chatSessions: List<ChatSessionSummary> = emptyList(),
     val memoryFacts: List<MemoryFact> = emptyList(),
     val notes: List<NoteItem> = emptyList(),
     val webhooks: List<CustomWebhookTool> = emptyList(),
@@ -290,7 +294,13 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun loadPersistedStore() {
         viewModelScope.launch {
-            val msgs = container.eventStore.recentMessages(60)
+            val sessions = container.eventStore.listChatSessions(25)
+            val activeId = sessions.firstOrNull()?.id ?: UUID.randomUUID().toString()
+            val msgs = if (sessions.isNotEmpty()) {
+                container.eventStore.messagesForSession(activeId, 80)
+            } else {
+                emptyList()
+            }
             val facts = container.eventStore.listFacts()
             val notes = container.eventStore.listNotes()
             val hooks = container.eventStore.listWebhooks()
@@ -302,6 +312,8 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                 }
                 state.copy(
                     messages = msgs,
+                    activeSessionId = activeId,
+                    chatSessions = sessions,
                     memoryFacts = facts,
                     notes = notes,
                     webhooks = hooks,
@@ -373,17 +385,32 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             text
         }
 
+        val sessionId = _uiState.value.activeSessionId.ifBlank { UUID.randomUUID().toString() }
         val userMsg = ChatMessage(
             role = MessageRole.USER,
             content = displayUserText,
             attachmentSummary = attachmentLabel,
+            sessionId = sessionId,
         )
 
         viewModelScope.launch {
             container.eventStore.appendMessage(userMsg)
+            val currentSessionMsgs = _uiState.value.messages + userMsg
+            val sessionTitle = buildSessionTitle(currentSessionMsgs)
+            container.eventStore.upsertChatSession(
+                ChatSessionSummary(
+                    id = sessionId,
+                    title = sessionTitle,
+                    updatedAtMs = userMsg.timestampMs,
+                    messageCount = currentSessionMsgs.size,
+                ),
+            )
+            val refreshedSessions = container.eventStore.listChatSessions(25)
             _uiState.update {
                 it.copy(
-                    messages = it.messages + userMsg,
+                    activeSessionId = sessionId,
+                    messages = currentSessionMsgs,
+                    chatSessions = refreshedSessions,
                     assistantState = AssistantState.THINKING,
                     liveCaption = "Thinking...",
                 )
@@ -473,7 +500,19 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             }
 
             is BrainTurnResult.Completed -> {
-                container.eventStore.appendMessage(turnResult.assistantMessage)
+                val sessionId = _uiState.value.activeSessionId.ifBlank { ChatMessage.DEFAULT_SESSION_ID }
+                val stampedMsg = turnResult.assistantMessage.copy(sessionId = sessionId)
+                container.eventStore.appendMessage(stampedMsg)
+                val allSessionMsgs = _uiState.value.messages + stampedMsg
+                container.eventStore.upsertChatSession(
+                    ChatSessionSummary(
+                        id = sessionId,
+                        title = buildSessionTitle(allSessionMsgs),
+                        updatedAtMs = stampedMsg.timestampMs,
+                        messageCount = allSessionMsgs.size,
+                    ),
+                )
+                val updatedSessions = container.eventStore.listChatSessions(25)
                 val updatedFacts = container.eventStore.listFacts()
                 val updatedNotes = container.eventStore.listNotes()
                 val wantsBriefingScreen = turnResult.uiAction == FridayAppContainer.UI_ACTION_OPEN_WORLD_MONITOR &&
@@ -482,11 +521,12 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 _uiState.update {
                     it.copy(
-                        assistantState = if (turnResult.assistantMessage.isError) AssistantState.ERROR else AssistantState.IDLE,
-                        messages = it.messages + turnResult.assistantMessage,
+                        assistantState = if (stampedMsg.isError) AssistantState.ERROR else AssistantState.IDLE,
+                        messages = allSessionMsgs,
+                        chatSessions = updatedSessions,
                         memoryFacts = updatedFacts,
                         notes = updatedNotes,
-                        liveCaption = turnResult.assistantMessage.content,
+                        liveCaption = stampedMsg.content,
                         selectedTab = if (wantsBriefingScreen) {
                             FridayTab.WORLD_MONITOR
                         } else {
@@ -494,7 +534,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                         },
                     )
                 }
-                maybeSpeak(turnResult.assistantMessage.content)
+                maybeSpeak(stampedMsg.content)
             }
         }
     }
@@ -514,14 +554,76 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun startFreshConversation() {
         container.voiceController.stopSpeaking()
         viewModelScope.launch {
-            container.eventStore.clearMessages()
+            val sessions = container.eventStore.listChatSessions(25)
+            val newSessionId = UUID.randomUUID().toString()
             _uiState.update { state ->
                 state.copy(
+                    activeSessionId = newSessionId,
                     messages = emptyList(),
+                    chatSessions = sessions,
                     assistantState = AssistantState.IDLE,
                     liveCaption = buildTailoredGreeting(container.settingsFlow.value, state.latestWeather, state.notes),
                 )
             }
+        }
+    }
+
+    fun selectChatSession(sessionId: String) {
+        if (sessionId == _uiState.value.activeSessionId && _uiState.value.messages.isNotEmpty()) return
+        container.voiceController.stopSpeaking()
+        viewModelScope.launch {
+            val msgs = container.eventStore.messagesForSession(sessionId, 80)
+            val sessions = container.eventStore.listChatSessions(25)
+            _uiState.update { state ->
+                state.copy(
+                    activeSessionId = sessionId,
+                    messages = msgs,
+                    chatSessions = sessions,
+                    assistantState = AssistantState.IDLE,
+                    liveCaption = msgs.lastOrNull { it.role == MessageRole.ASSISTANT }?.content
+                        ?: buildTailoredGreeting(container.settingsFlow.value, state.latestWeather, state.notes),
+                )
+            }
+        }
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        viewModelScope.launch {
+            container.eventStore.deleteChatSession(sessionId)
+            val remaining = container.eventStore.listChatSessions(25)
+            val deletingActive = sessionId == _uiState.value.activeSessionId
+            _uiState.update { state ->
+                if (deletingActive) {
+                    state.copy(
+                        activeSessionId = UUID.randomUUID().toString(),
+                        messages = emptyList(),
+                        chatSessions = remaining,
+                        assistantState = AssistantState.IDLE,
+                        liveCaption = buildTailoredGreeting(container.settingsFlow.value, state.latestWeather, state.notes),
+                    )
+                } else {
+                    state.copy(chatSessions = remaining)
+                }
+            }
+        }
+    }
+
+    fun pauseTransientVoiceCapture() {
+        if (container.voiceController.isListening.value) {
+            container.voiceController.stopListening()
+        }
+        if (container.voiceUtteranceRecorder.isRecording.value) {
+            container.voiceUtteranceRecorder.cancel()
+        }
+    }
+
+    private fun buildSessionTitle(msgs: List<ChatMessage>): String {
+        val firstUser = msgs.firstOrNull { it.role == MessageRole.USER }?.content?.trim().orEmpty()
+        val clean = firstUser.replace(Regex("\\s+"), " ").trim()
+        return when {
+            clean.isEmpty() -> "Conversation"
+            clean.length <= 46 -> clean
+            else -> clean.take(45).trimEnd() + "…"
         }
     }
 
@@ -1001,7 +1103,9 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             container.eventStore.wipeAllData()
             _uiState.update {
                 it.copy(
+                    activeSessionId = UUID.randomUUID().toString(),
                     messages = emptyList(),
+                    chatSessions = emptyList(),
                     memoryFacts = emptyList(),
                     notes = emptyList(),
                     webhooks = emptyList(),

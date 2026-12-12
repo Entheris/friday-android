@@ -45,7 +45,7 @@ class OpenMeteoWeatherClient(
     private val weatherCache = LinkedHashMap<String, Pair<Long, WeatherReport>>()
 
     suspend fun fetchByCity(city: String, forceRefresh: Boolean = false): Result<WeatherReport> = withContext(Dispatchers.IO) {
-        val cleanCity = city.trim()
+        val cleanCity = TRAILING_TEMPORAL_REGEX.replace(city.trim(), "").trim().trimEnd(',', '.', '?')
         if (cleanCity.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("City name cannot be empty."))
         }
@@ -155,7 +155,10 @@ class OpenMeteoWeatherClient(
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 90_000L
+        private const val CACHE_TTL_MS = 300_000L
+        private val TRAILING_TEMPORAL_REGEX = Regex(
+            """(?i)(?:\s+(?:right\s+now|currently|today|tonight|tomorrow|this\s+morning|this\s+afternoon|this\s+evening|now|please|po))+\s*$""",
+        )
 
         fun describeWmoCode(code: Int): String = when (code) {
             0 -> "Clear sky"

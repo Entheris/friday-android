@@ -1,6 +1,7 @@
 package com.friday.assistant.core.memory
 
 import com.friday.assistant.core.common.ChatMessage
+import com.friday.assistant.core.common.ChatSessionSummary
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.common.NoteItem
@@ -56,5 +57,28 @@ class CryptoBoxAndEventStoreTest {
         assertTrue(store.listNotes().isEmpty())
         assertTrue(store.recentMessages().isEmpty())
         assertFalse(store.deleteFactByKey("valorant team"))
+    }
+
+    @Test
+    fun `event store isolates multi-session chat history and supports switching and deleting sessions`() = runTest {
+        val store = InMemoryEventStore()
+        store.appendMessage(ChatMessage(role = MessageRole.USER, content = "First chat topic", sessionId = "s1", timestampMs = 1000L))
+        store.appendMessage(ChatMessage(role = MessageRole.ASSISTANT, content = "Reply 1", sessionId = "s1", timestampMs = 1100L))
+        store.upsertChatSession(ChatSessionSummary(id = "s1", title = "First chat topic", updatedAtMs = 1100L, messageCount = 2))
+
+        store.appendMessage(ChatMessage(role = MessageRole.USER, content = "Second chat topic", sessionId = "s2", timestampMs = 2000L))
+        store.upsertChatSession(ChatSessionSummary(id = "s2", title = "Second chat topic", updatedAtMs = 2000L, messageCount = 1))
+
+        val sessions = store.listChatSessions()
+        assertEquals(2, sessions.size)
+        assertEquals("s2", sessions[0].id)
+        assertEquals("s1", sessions[1].id)
+        assertEquals(2, store.messagesForSession("s1").size)
+        assertEquals(1, store.messagesForSession("s2").size)
+
+        assertTrue(store.deleteChatSession("s2"))
+        assertEquals(1, store.listChatSessions().size)
+        assertEquals("s1", store.listChatSessions().single().id)
+        assertEquals(2, store.messagesForSession("s1").size)
     }
 }

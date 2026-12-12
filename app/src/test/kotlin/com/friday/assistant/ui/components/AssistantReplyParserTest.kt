@@ -109,7 +109,8 @@ class AssistantReplyParserTest {
             ),
         )
         assertNotNull(valFooter)
-        assertTrue("Expected Riot API & VLR.gg patch release label: $valFooter", valFooter!!.contains("Riot API & VLR.gg"))
+        assertTrue("Expected Riot & VLR.gg patch release label: $valFooter", valFooter!!.contains("Riot & VLR.gg"))
+        assertTrue("Card footer must NOT contain 'API': $valFooter", !valFooter.contains("API"))
         assertTrue("Expected patch date info: $valFooter", valFooter.contains("Nov 24, 2026 (18d ago)"))
     }
 }

@@ -130,6 +130,8 @@ class MainActivity : ComponentActivity() {
                             onRequestCamera = { startCameraSnapshotFlow() },
                             onClearVisualFrame = viewModel::clearVisualFrame,
                             onNewChat = viewModel::startFreshConversation,
+                            onSelectSession = viewModel::selectChatSession,
+                            onDeleteSession = viewModel::deleteChatSession,
                             onOpenTab = viewModel::selectTab,
                             onToggleTelemetry = viewModel::toggleTelemetryDrawer,
                             onRefreshTelemetry = viewModel::refreshTelemetry,
@@ -217,6 +219,11 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshCapabilities()
         viewModel.refreshTelemetry()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.pauseTransientVoiceCapture()
     }
 
     override fun onNewIntent(intent: Intent) {

@@ -72,7 +72,7 @@ fun FridayTelemetryRibbon(
     val t = uiState.telemetry
     val battText = if (t.batteryPercent >= 0) "${t.batteryPercent}%" else "--"
     val tempText = if (t.batteryTempC > 0f) String.format(Locale.US, "%.1f°C", t.batteryTempC) else ""
-    val ramText = if (t.totalRamGb > 0f) String.format(Locale.US, "%.1fGB RAM", t.availableRamGb) else ""
+    val ramText = if (t.totalRamGb > 0f) String.format(Locale.US, "%.1fGB", t.availableRamGb) else ""
     val latencyText = if (t.lastResponseLatencyMs > 0L) {
         if (t.lastResponseLatencyMs >= 1000L) {
             String.format(Locale.US, "%.1fs", t.lastResponseLatencyMs / 1000f)

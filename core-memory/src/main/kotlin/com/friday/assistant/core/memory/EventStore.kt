@@ -1,6 +1,7 @@
 package com.friday.assistant.core.memory
 
 import com.friday.assistant.core.common.ChatMessage
+import com.friday.assistant.core.common.ChatSessionSummary
 import com.friday.assistant.core.common.CustomWebhookTool
 import com.friday.assistant.core.common.MemoryFact
 import com.friday.assistant.core.common.NoteItem
@@ -20,6 +21,10 @@ data class MemoryExportBundle(
 interface EventStore {
     suspend fun appendMessage(message: ChatMessage)
     suspend fun recentMessages(limit: Int = 40): List<ChatMessage>
+    suspend fun messagesForSession(sessionId: String, limit: Int = 80): List<ChatMessage>
+    suspend fun listChatSessions(limit: Int = 25): List<ChatSessionSummary>
+    suspend fun upsertChatSession(session: ChatSessionSummary)
+    suspend fun deleteChatSession(sessionId: String): Boolean
     suspend fun clearMessages()
 
     suspend fun upsertFact(fact: MemoryFact)
@@ -46,6 +51,7 @@ class InMemoryEventStore : EventStore {
     private val lock = Any()
     private val json = Json { prettyPrint = true; ignoreUnknownKeys = true }
     private val messages = mutableListOf<ChatMessage>()
+    private val sessions = linkedMapOf<String, ChatSessionSummary>()
     private val facts = linkedMapOf<String, MemoryFact>()
     private val notes = linkedMapOf<String, NoteItem>()
     private val webhooks = linkedMapOf<String, CustomWebhookTool>()
@@ -60,9 +66,30 @@ class InMemoryEventStore : EventStore {
         messages.takeLast(limit)
     }
 
+    override suspend fun messagesForSession(sessionId: String, limit: Int): List<ChatMessage> = synchronized(lock) {
+        messages.filter { it.sessionId == sessionId }.takeLast(limit)
+    }
+
+    override suspend fun listChatSessions(limit: Int): List<ChatSessionSummary> = synchronized(lock) {
+        sessions.values.sortedByDescending { it.updatedAtMs }.take(limit)
+    }
+
+    override suspend fun upsertChatSession(session: ChatSessionSummary) {
+        synchronized(lock) {
+            sessions[session.id] = session
+        }
+    }
+
+    override suspend fun deleteChatSession(sessionId: String): Boolean = synchronized(lock) {
+        val removed = sessions.remove(sessionId) != null
+        val removedMsgs = messages.removeAll { it.sessionId == sessionId }
+        removed || removedMsgs
+    }
+
     override suspend fun clearMessages() {
         synchronized(lock) {
             messages.clear()
+            sessions.clear()
         }
     }
 
@@ -154,6 +181,7 @@ class InMemoryEventStore : EventStore {
     override suspend fun wipeAllData() {
         synchronized(lock) {
             messages.clear()
+            sessions.clear()
             facts.clear()
             notes.clear()
             webhooks.clear()

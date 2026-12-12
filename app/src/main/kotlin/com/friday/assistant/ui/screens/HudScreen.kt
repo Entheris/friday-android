@@ -6,6 +6,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -27,11 +28,13 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -49,7 +52,9 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Public
@@ -60,6 +65,8 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -75,7 +82,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,6 +104,7 @@ import com.friday.assistant.FridayTab
 import com.friday.assistant.FridayUiState
 import com.friday.assistant.core.common.AssistantState
 import com.friday.assistant.core.common.ChatMessage
+import com.friday.assistant.core.common.FreshnessTimeFormatter
 import com.friday.assistant.core.common.MessageRole
 import com.friday.assistant.core.tools.ToolNames
 import com.friday.assistant.feature.vision.ProjectionLifecycleState
@@ -104,9 +112,6 @@ import com.friday.assistant.ui.components.FridayTelemetryRibbon
 import com.friday.assistant.ui.components.FridayVisualizer
 import com.friday.assistant.ui.components.StructuredReplyStack
 import com.friday.assistant.ui.theme.FridayColors
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
 /**
  * Living Neural Core HUD.
@@ -123,6 +128,8 @@ fun HudScreen(
     onRequestCamera: () -> Unit,
     onClearVisualFrame: () -> Unit,
     onNewChat: () -> Unit,
+    onSelectSession: (String) -> Unit,
+    onDeleteSession: (String) -> Unit,
     onOpenTab: (FridayTab) -> Unit,
     onToggleTelemetry: () -> Unit,
     onRefreshTelemetry: () -> Unit,
@@ -131,6 +138,7 @@ fun HudScreen(
 ) {
     var inputText by remember { mutableStateOf("") }
     var attachMenuOpen by remember { mutableStateOf(false) }
+    var historyMenuOpen by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
 
@@ -146,19 +154,14 @@ fun HudScreen(
     val isScreenSharing = uiState.projectionStatus.state == ProjectionLifecycleState.ACTIVE ||
         uiState.projectionStatus.state == ProjectionLifecycleState.STARTING_FOREGROUND
     val hasMessages = uiState.messages.isNotEmpty()
+    val isActiveState = uiState.assistantState != AssistantState.IDLE
 
-    // Gently drifting ambient nebula glow animation
-    val bgTransition = rememberInfiniteTransition(label = "hud_aurora")
-    val auroraPhase by bgTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "aurora_phase",
+    // Battery-efficient cached nebula glow: zero continuous per-frame full-screen redraws in IDLE
+    val glowAlpha by animateFloatAsState(
+        targetValue = if (isActiveState) 0.32f else 0.22f,
+        animationSpec = tween(500),
+        label = "hud_glow_alpha",
     )
-
     val ambientColor by animateColorAsState(FridayColors.AmbientGlow, tween(450), label = "hud_amb")
     val secondaryColor by animateColorAsState(FridayColors.AccentSecondary, tween(450), label = "hud_sec")
     val voidBlack by animateColorAsState(FridayColors.VoidBlack, tween(450), label = "hud_bg")
@@ -171,41 +174,33 @@ fun HudScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(voidBlack)
-            .drawBehind {
+            .drawWithCache {
                 val baseCenterY = if (hasMessages) size.height * 0.16f else size.height * 0.35f
-                val driftX = cos(auroraPhase) * size.width * 0.08f
-                val driftY = sin(auroraPhase) * size.height * 0.03f
-                val primaryCenter = Offset(size.width * 0.5f + driftX, baseCenterY + driftY)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            ambientColor.copy(alpha = if (uiState.assistantState == AssistantState.IDLE) 0.22f else 0.33f),
-                            secondaryColor.copy(alpha = 0.09f),
-                            Color.Transparent,
-                        ),
-                        center = primaryCenter,
-                        radius = size.width * 0.95f,
+                val primaryCenter = Offset(size.width * 0.5f, baseCenterY)
+                val primaryRadius = size.width * 0.95f
+                val primaryBrush = Brush.radialGradient(
+                    colors = listOf(
+                        ambientColor.copy(alpha = glowAlpha),
+                        secondaryColor.copy(alpha = 0.09f),
+                        Color.Transparent,
                     ),
-                    radius = size.width * 0.95f,
                     center = primaryCenter,
+                    radius = primaryRadius,
                 )
-                // Secondary soft drifting counter-glow for OLED depth
-                val secondaryCenter = Offset(
-                    size.width * 0.25f - driftX * 1.4f,
-                    size.height * 0.78f - driftY * 1.2f,
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            secondaryColor.copy(alpha = 0.10f),
-                            Color.Transparent,
-                        ),
-                        center = secondaryCenter,
-                        radius = size.width * 0.65f,
+                val secondaryCenter = Offset(size.width * 0.25f, size.height * 0.78f)
+                val secondaryRadius = size.width * 0.65f
+                val secondaryBrush = Brush.radialGradient(
+                    colors = listOf(
+                        secondaryColor.copy(alpha = 0.10f),
+                        Color.Transparent,
                     ),
-                    radius = size.width * 0.65f,
                     center = secondaryCenter,
+                    radius = secondaryRadius,
                 )
+                onDrawBehind {
+                    drawCircle(brush = primaryBrush, radius = primaryRadius, center = primaryCenter)
+                    drawCircle(brush = secondaryBrush, radius = secondaryRadius, center = secondaryCenter)
+                }
             },
     ) {
         Column(
@@ -215,7 +210,7 @@ fun HudScreen(
                 .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
         ) {
-            // Sleek Floating Glass Top Bar
+            // Sleek Floating Glass Top Bar (tap 'FRIDAY' pill to reveal minimalist Chat History dropdown)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,45 +218,185 @@ fun HudScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = FridayColors.GlassFill,
-                    border = BorderStroke(0.75.dp, FridayColors.HudBorder),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Box {
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            historyMenuOpen = !historyMenuOpen
+                        },
+                        shape = RoundedCornerShape(20.dp),
+                        color = FridayColors.GlassFill,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = if (historyMenuOpen) FridayColors.Accent.copy(alpha = 0.55f) else FridayColors.HudBorder,
+                        ),
+                        modifier = Modifier.semantics { contentDescription = "Chat history menu" },
                     ) {
-                        val pulseAlpha = 0.65f + 0.35f * ((sin(auroraPhase * 3f) + 1f) * 0.5f)
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    when (uiState.assistantState) {
-                                        AssistantState.ERROR -> FridayColors.Crimson
-                                        AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
-                                        else -> FridayColors.Accent.copy(alpha = pulseAlpha)
-                                    },
-                                ),
-                        )
-                        Text(
-                            text = "FRIDAY",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                letterSpacing = 3.2.sp,
-                                fontSize = 13.sp,
-                            ),
-                            color = FridayColors.TextPrimary,
-                        )
-                        if (uiState.settings.ownerVoiceLockEnabled) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "Owner Voice Lock Active",
-                                tint = FridayColors.Emerald,
-                                modifier = Modifier.size(13.dp),
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when (uiState.assistantState) {
+                                            AssistantState.ERROR -> FridayColors.Crimson
+                                            AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber
+                                            else -> FridayColors.Accent
+                                        },
+                                    ),
                             )
+                            Text(
+                                text = "FRIDAY",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 3.2.sp,
+                                    fontSize = 13.sp,
+                                ),
+                                color = FridayColors.TextPrimary,
+                            )
+                            if (uiState.settings.ownerVoiceLockEnabled) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "Owner Voice Lock Active",
+                                    tint = FridayColors.Emerald,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            if (uiState.chatSessions.isNotEmpty()) {
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = FridayColors.TextMuted.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    // Discreet Frosted Mini Chat History Dropdown
+                    DropdownMenu(
+                        expanded = historyMenuOpen,
+                        onDismissRequest = { historyMenuOpen = false },
+                        containerColor = FridayColors.HudCard,
+                        shape = RoundedCornerShape(18.dp),
+                        border = BorderStroke(0.75.dp, FridayColors.GlassBorder),
+                        modifier = Modifier
+                            .widthIn(min = 252.dp, max = 288.dp)
+                            .heightIn(max = 360.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "CONVERSATIONS",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 1.1.sp,
+                                    fontSize = 10.sp,
+                                ),
+                                color = FridayColors.TextMuted,
+                            )
+                            if (hasMessages) {
+                                Surface(
+                                    onClick = {
+                                        historyMenuOpen = false
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onNewChat()
+                                    },
+                                    color = FridayColors.AccentDim,
+                                    shape = RoundedCornerShape(10.dp),
+                                ) {
+                                    Text(
+                                        text = "+ New",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = FridayColors.AccentSoft,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalDivider(
+                            thickness = 0.5.dp,
+                            color = FridayColors.HudBorder.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
+                        )
+
+                        if (uiState.chatSessions.isEmpty()) {
+                            Text(
+                                text = "Your recent chats will appear here automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = FridayColors.TextMuted,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            )
+                        } else {
+                            uiState.chatSessions.take(12).forEach { session ->
+                                val isCurrent = session.id == uiState.activeSessionId && hasMessages
+                                val stamp = FreshnessTimeFormatter.formatShortDateAndTime(session.updatedAtMs)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (isCurrent) FridayColors.AccentDim.copy(alpha = 0.55f) else Color.Transparent)
+                                        .clickable {
+                                            historyMenuOpen = false
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectSession(session.id)
+                                        }
+                                        .padding(start = 10.dp, end = 4.dp, top = 7.dp, bottom = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(6.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (isCurrent) FridayColors.Accent else FridayColors.TextMuted.copy(alpha = 0.35f),
+                                            ),
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = session.title,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                                fontSize = 13.sp,
+                                            ),
+                                            color = if (isCurrent) FridayColors.TextPrimary else FridayColors.TextPrimary.copy(alpha = 0.88f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = "$stamp · ${session.messageCount} ${if (session.messageCount == 1) "msg" else "msgs"}",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = FridayColors.TextSecondary.copy(alpha = 0.56f),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onDeleteSession(session.id)
+                                        },
+                                        modifier = Modifier.size(28.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = "Delete conversation",
+                                            tint = FridayColors.TextMuted.copy(alpha = 0.65f),
+                                            modifier = Modifier.size(15.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

@@ -21,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -492,6 +493,7 @@ class VoiceController(
         }
         tts = null
         ttsReady = false
+        scope.cancel()
     }
 
     private fun startSpeakingAmplitudePulse() {
@@ -526,6 +528,11 @@ class VoiceController(
     }
 
     companion object {
+        private val CODE_BLOCK_REGEX = Regex("""```[\s\S]*?```""")
+        private val MARKDOWN_CHARS_REGEX = Regex("""[*_`#>\[\]]""")
+        private val URL_REGEX = Regex("""https?://\S+""")
+        private val WHITESPACE_REGEX = Regex("""\s+""")
+
         /**
          * Splits longer replies into a fast-starting opening chunk (~120-230 chars at a sentence boundary)
          * and the remaining body so neural TTS starts speaking within seconds while prefetching the rest.
@@ -546,10 +553,10 @@ class VoiceController(
         }
 
         fun sanitizeForSpeech(text: String): String = text
-            .replace(Regex("""```[\s\S]*?```"""), " code snippet ")
-            .replace(Regex("""[*_`#>\[\]]"""), "")
-            .replace(Regex("""https?://\S+"""), "")
-            .replace(Regex("""\s+"""), " ")
+            .replace(CODE_BLOCK_REGEX, " code snippet ")
+            .replace(MARKDOWN_CHARS_REGEX, "")
+            .replace(URL_REGEX, "")
+            .replace(WHITESPACE_REGEX, " ")
             .trim()
             .take(1200)
     }

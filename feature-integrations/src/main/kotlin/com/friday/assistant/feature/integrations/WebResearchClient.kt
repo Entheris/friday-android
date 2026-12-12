@@ -201,6 +201,6 @@ class WebResearchClient(
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 45_000L
+        private const val CACHE_TTL_MS = 60_000L
     }
 }

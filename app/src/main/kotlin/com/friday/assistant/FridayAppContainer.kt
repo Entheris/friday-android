@@ -51,6 +51,10 @@ import com.friday.assistant.feature.vision.VisualContextRepository
 import com.friday.assistant.system.AndroidDeviceActions
 import com.friday.assistant.system.DeviceCapabilitiesProbe
 import com.friday.assistant.system.DeviceTelemetryProbe
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -80,10 +84,44 @@ class FridayAppContainer(context: Context) {
     private val _settings = MutableStateFlow(settingsStore.load())
     val settingsFlow: StateFlow<AssistantSettings> = _settings.asStateFlow()
 
+    // Single shared OkHttp connection pool & thread dispatcher across all 10 AI/integration clients
+    // (cuts idle keep-alive sockets, TLS handshakes, and background thread-pool battery drain).
+    private val sharedHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .dispatcher(
+            Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 6
+            },
+        )
+        .connectionPool(ConnectionPool(5, 45, TimeUnit.SECONDS))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private val fastFeedHttpClient: OkHttpClient = sharedHttpClient.newBuilder()
+        .connectTimeout(6, TimeUnit.SECONDS)
+        .readTimeout(9, TimeUnit.SECONDS)
+        .build()
+
+    private val aiEngineHttpClient: OkHttpClient = sharedHttpClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .writeTimeout(25, TimeUnit.SECONDS)
+        .build()
+
+    private val ttsHttpClient: OkHttpClient = sharedHttpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(12, TimeUnit.SECONDS)
+        .build()
+
     val neuralVoiceSynthesizer = NeuralVoiceSynthesizer(
         geminiApiKeyProvider = { secretVault.getSecret(SecretKeys.GEMINI_API_KEY) },
         openAiApiKeyProvider = { secretVault.getSecret(SecretKeys.OPENAI_API_KEY) },
         openAiBaseUrlProvider = { _settings.value.openAiBaseUrl },
+        httpClient = ttsHttpClient,
         diagnostics = diagnostics,
     )
     val voiceController = VoiceController(appContext, diagnostics, neuralVoiceSynthesizer)
@@ -107,23 +145,26 @@ class FridayAppContainer(context: Context) {
     private val _latestValorantSnapshot = MutableStateFlow<ValorantLiveSnapshot?>(null)
     val latestValorantSnapshot: StateFlow<ValorantLiveSnapshot?> = _latestValorantSnapshot.asStateFlow()
 
-    val weatherClient = OpenMeteoWeatherClient()
-    val worldMonitorClient = WorldMonitorClient()
-    val webResearchClient = WebResearchClient()
-    val gamingCommunityClient = GamingCommunityClient()
+    val weatherClient = OpenMeteoWeatherClient(httpClient = fastFeedHttpClient)
+    val worldMonitorClient = WorldMonitorClient(httpClient = fastFeedHttpClient)
+    val webResearchClient = WebResearchClient(httpClient = fastFeedHttpClient)
+    val gamingCommunityClient = GamingCommunityClient(httpClient = fastFeedHttpClient)
     val twitchClient = TwitchClient(
         clientIdProvider = { secretVault.getSecret(SecretKeys.TWITCH_CLIENT_ID) },
         accessTokenProvider = { secretVault.getSecret(SecretKeys.TWITCH_ACCESS_TOKEN) },
+        httpClient = fastFeedHttpClient,
     )
     val valorantClient = ValorantEsportsClient(
         endpointUrlProvider = { _settings.value.valorantEndpointUrl },
         apiKeyProvider = { secretVault.getSecret(SecretKeys.VALORANT_API_KEY) },
+        httpClient = fastFeedHttpClient,
     )
-    val customWebhookClient = CustomWebhookClient()
+    val customWebhookClient = CustomWebhookClient(httpClient = sharedHttpClient)
 
     val geminiEngine = GeminiReasoningEngine(
         apiKeyProvider = { secretVault.getSecret(SecretKeys.GEMINI_API_KEY) },
         modelProvider = { _settings.value.geminiModel },
+        httpClient = aiEngineHttpClient,
         diagnostics = diagnostics,
         onModelAutoSelected = { workingModel ->
             updateSettings(_settings.value.copy(geminiModel = workingModel))
@@ -133,6 +174,7 @@ class FridayAppContainer(context: Context) {
         apiKeyProvider = { secretVault.getSecret(SecretKeys.OPENAI_API_KEY) },
         baseUrlProvider = { _settings.value.openAiBaseUrl },
         modelProvider = { _settings.value.openAiModel },
+        httpClient = aiEngineHttpClient,
         diagnostics = diagnostics,
     )
 
@@ -516,10 +558,15 @@ class FridayAppContainer(context: Context) {
                 parameters = listOf(ToolParameter("city", "string", "City name (defaults to Settings city)")),
             ),
         ) { args ->
-            val city = args["city"]?.trim().takeUnless { it.isNullOrEmpty() } ?: _settings.value.defaultCity
-            weatherClient.fetchByCity(city).fold(
+            val defaultCity = _settings.value.defaultCity.trim()
+            val requestedCity = args["city"]?.trim().takeUnless { it.isNullOrEmpty() } ?: defaultCity
+            val isHomeCity = requestedCity.equals(defaultCity, ignoreCase = true) ||
+                requestedCity.equals(defaultCity.replace(Regex("(?i)\\s+city$"), "").trim(), ignoreCase = true)
+            weatherClient.fetchByCity(requestedCity).fold(
                 onSuccess = { report ->
-                    _latestWeather.value = report
+                    if (isHomeCity) {
+                        _latestWeather.value = report
+                    }
                     ToolExecutionResult.Success(report.toBriefString())
                 },
                 onFailure = { ToolExecutionResult.Failure(it.message ?: "Weather lookup failed") },
@@ -699,6 +746,10 @@ class FridayAppContainer(context: Context) {
         wakeWordEngine.stopListeningLoop()
         voiceUtteranceRecorder.cancel()
         voiceController.release()
+        runCatching {
+            sharedHttpClient.connectionPool.evictAll()
+            sharedHttpClient.dispatcher.executorService.shutdown()
+        }
     }
 
     companion object {

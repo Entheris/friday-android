@@ -300,7 +300,7 @@ fun WorldMonitorScreen(
                                     }
                                 }
                                 CardFreshnessFooter(
-                                    text = "Open-Meteo live · ${FreshnessTimeFormatter.formatCheckedAt(w.fetchedAtMs)}",
+                                    text = "Open-Meteo · ${FreshnessTimeFormatter.formatCheckedAt(w.fetchedAtMs)}",
                                     tint = Color(0xFF7DD3FC),
                                 )
                             } else {
@@ -503,7 +503,7 @@ fun WorldMonitorScreen(
                         val dropFooter = if (dropAge.isNotBlank()) {
                             "GamerPower · Posted $dropAge"
                         } else {
-                            "GamerPower live · ${FreshnessTimeFormatter.formatCheckedAt(uiState.gamingSnapshot?.fetchedAtMs ?: 0L)}"
+                            "GamerPower · ${FreshnessTimeFormatter.formatCheckedAt(uiState.gamingSnapshot?.fetchedAtMs ?: 0L)}"
                         }
                         Surface(
                             onClick = { onAskFridayAboutHeadline("Tell me about the free game giveaway: ${drop.title}") },

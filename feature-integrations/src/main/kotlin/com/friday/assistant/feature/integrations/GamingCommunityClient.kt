@@ -243,7 +243,7 @@ class GamingCommunityClient(
     }
 
     companion object {
-        private const val CACHE_TTL_MS = 90_000L
+        private const val CACHE_TTL_MS = 180_000L
         const val DEFAULT_STEAM_URL = "https://store.steampowered.com/api/featuredcategories?cc=ph&l=english"
         const val DEFAULT_GAMERPOWER_URL = "https://www.gamerpower.com/api/giveaways?sort-by=date"
         val DEFAULT_GAMING_FEEDS = listOf(

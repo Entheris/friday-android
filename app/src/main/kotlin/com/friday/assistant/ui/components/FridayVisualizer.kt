@@ -1,14 +1,9 @@
 package com.friday.assistant.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -18,8 +13,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -36,20 +37,29 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.friday.assistant.core.common.AssistantState
 import com.friday.assistant.ui.theme.FridayColors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
+private val FILAMENT_WEIGHTS = floatArrayOf(0.36f, 0.62f, 0.86f, 1.0f, 0.86f, 0.62f, 0.36f)
+private const val TWO_PI = (2.0 * PI).toFloat()
+
 /**
- * Living Holographic Neural Core visualizer.
- * Features:
- * - Liquid color morphing across all 5 theme presets
- * - Spring-animated sizing between Hero centerpiece and active conversation mode
- * - Expanding concentric pulse shockwaves when listening, thinking, or speaking
- * - 6 luminous micro-particles orbiting along tilted harmonic paths
- * - Dual counter-rotating telemetry rings + frosted energy sphere + 7 audio-reactive plasma filaments
+ * Battery-optimized Living Holographic Neural Core visualizer.
+ *
+ * Efficiency architecture (zero visual compromise):
+ * - Lifecycle-aware: suspends completely on ON_PAUSE / background / screen-off (0% background GPU drain).
+ * - Single unified clock replacing 5 concurrent infinite transitions.
+ * - Adaptive frame pacing: ~28 fps during gentle IDLE breathing (allows LTPO OLED displays to save power)
+ *   and full native refresh rate during LISTENING / THINKING / SPEAKING.
+ * - Pre-hoisted color lists and weight tables to minimize per-frame GC allocations.
  */
 @Composable
 fun FridayVisualizer(
@@ -60,58 +70,53 @@ fun FridayVisualizer(
     sizeDp: Dp = 208.dp,
 ) {
     val haptic = LocalHapticFeedback.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     val animatedSize by animateDpAsState(
         targetValue = sizeDp,
         animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessLow),
         label = "core_size",
     )
 
-    val transition = rememberInfiniteTransition(label = "friday_neural_core")
-    val phase by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2400, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "phase",
-    )
-    val outerOrbitDeg by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "outer_orbit",
-    )
-    val innerOrbitDeg by transition.animateFloat(
-        initialValue = 360f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "inner_orbit",
-    )
-    val fastScanDeg by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "fast_scan",
-    )
-    val pulseWave by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "pulse_wave",
-    )
+    val isActiveState = state != AssistantState.IDLE && state != AssistantState.ERROR
+    var clockSec by remember { mutableFloatStateOf(0f) }
+
+    // Unified adaptive clock: pauses completely when backgrounded; ~28fps in IDLE, full vsync when active
+    LaunchedEffect(isResumed, isActiveState) {
+        if (!isResumed) return@LaunchedEffect
+        var lastNs = 0L
+        while (isActive) {
+            if (isActiveState) {
+                withFrameNanos { frameNs ->
+                    if (lastNs != 0L) {
+                        val dt = ((frameNs - lastNs) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                        clockSec = (clockSec + dt) % 3600f
+                    }
+                    lastNs = frameNs
+                }
+            } else {
+                // Gentle ~28fps cadence for subtle idle breathing & slow orbit (major LTPO OLED battery win)
+                delay(36L)
+                clockSec = (clockSec + 0.036f) % 3600f
+                lastNs = 0L
+            }
+        }
+    }
 
     val smoothAmp by animateFloatAsState(
         targetValue = amplitude.coerceIn(0f, 1f),
@@ -135,6 +140,40 @@ fun FridayVisualizer(
         AssistantState.AWAITING_CONFIRMATION -> FridayColors.Amber.copy(alpha = 0.7f)
         AssistantState.ERROR -> FridayColors.Crimson.copy(alpha = 0.7f)
         else -> accentSecondary
+    }
+
+    // Hoisted color lists so Canvas.onDraw doesn't re-allocate Lists every frame
+    val auraColors = remember(primaryColor, ambientGlow, secondaryColor, isActiveState) {
+        listOf(
+            primaryColor.copy(alpha = if (isActiveState) 0.40f else 0.24f),
+            ambientGlow.copy(alpha = if (isActiveState) 0.20f else 0.11f),
+            secondaryColor.copy(alpha = 0.05f),
+            Color.Transparent,
+        )
+    }
+    val sweepArcColors = remember(primaryColor, accentSoft) {
+        listOf(Color.Transparent, primaryColor.copy(alpha = 0.82f), accentSoft.copy(alpha = 0.95f), Color.Transparent)
+    }
+    val sphereFillColors = remember(secondaryColor, coreSurface, isActiveState) {
+        listOf(
+            secondaryColor.copy(alpha = if (isActiveState) 0.36f else 0.20f),
+            coreSurface.copy(alpha = 0.93f),
+            coreSurface.copy(alpha = 0.97f),
+        )
+    }
+    val sphereStrokeColors = remember(accentSoft, primaryColor, secondaryColor, isActiveState) {
+        listOf(
+            accentSoft.copy(alpha = if (isActiveState) 0.62f else 0.32f),
+            primaryColor.copy(alpha = 0.28f),
+            secondaryColor.copy(alpha = 0.44f),
+        )
+    }
+    val filamentColors = remember(accentSoft, primaryColor, secondaryColor) {
+        listOf(
+            accentSoft.copy(alpha = 0.98f),
+            primaryColor.copy(alpha = 0.94f),
+            secondaryColor.copy(alpha = 0.86f),
+        )
     }
 
     val stateDesc = when (state) {
@@ -164,6 +203,14 @@ fun FridayVisualizer(
             val cx = size.width / 2f
             val cy = size.height / 2f
             val dim = size.minDimension
+            val center = Offset(cx, cy)
+
+            val phase = (clockSec / 2.4f) * TWO_PI
+            val outerOrbitDeg = (clockSec * 30f) % 360f
+            val innerOrbitDeg = 360f - ((clockSec * 50f) % 360f)
+            val fastScanDeg = (clockSec * 163.6f) % 360f
+            val pulseWave = (clockSec / 2.0f) % 1f
+
             val breathe = ((sin(phase) + 1f) * 0.5f)
             val isActive = state != AssistantState.IDLE
 
@@ -171,17 +218,12 @@ fun FridayVisualizer(
             val auraRadius = dim * (0.49f + smoothAmp * 0.08f + breathe * 0.028f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        primaryColor.copy(alpha = if (isActive) 0.40f else 0.24f),
-                        ambientGlow.copy(alpha = if (isActive) 0.20f else 0.11f),
-                        secondaryColor.copy(alpha = 0.05f),
-                        Color.Transparent,
-                    ),
-                    center = Offset(cx, cy),
+                    colors = auraColors,
+                    center = center,
                     radius = auraRadius,
                 ),
                 radius = auraRadius,
-                center = Offset(cx, cy),
+                center = center,
             )
 
             // 2. Concentric expanding radar/acoustic pulse rings during active states
@@ -193,7 +235,7 @@ fun FridayVisualizer(
                     drawCircle(
                         color = primaryColor.copy(alpha = ringAlpha.coerceIn(0f, 0.55f)),
                         radius = ringRadius,
-                        center = Offset(cx, cy),
+                        center = center,
                         style = Stroke(width = (1.6f - progress * 0.8f).dp.toPx()),
                     )
                 }
@@ -206,15 +248,16 @@ fun FridayVisualizer(
             drawCircle(
                 color = primaryColor.copy(alpha = 0.14f),
                 radius = outerR,
-                center = Offset(cx, cy),
+                center = center,
                 style = Stroke(width = 0.9.dp.toPx()),
             )
+            val arcStart = if (isActive) fastScanDeg else outerOrbitDeg
             drawArc(
                 brush = Brush.sweepGradient(
-                    colors = listOf(Color.Transparent, primaryColor.copy(alpha = 0.82f), accentSoft.copy(alpha = 0.95f), Color.Transparent),
-                    center = Offset(cx, cy),
+                    colors = sweepArcColors,
+                    center = center,
                 ),
-                startAngle = if (isActive) fastScanDeg else outerOrbitDeg,
+                startAngle = arcStart,
                 sweepAngle = if (state == AssistantState.THINKING) 155f else 88f,
                 useCenter = false,
                 topLeft = outerTopLeft,
@@ -223,7 +266,7 @@ fun FridayVisualizer(
             )
             drawArc(
                 color = secondaryColor.copy(alpha = if (isActive) 0.70f else 0.38f),
-                startAngle = (if (isActive) fastScanDeg else outerOrbitDeg) + 180f,
+                startAngle = arcStart + 180f,
                 sweepAngle = 58f,
                 useCenter = false,
                 topLeft = outerTopLeft,
@@ -236,28 +279,28 @@ fun FridayVisualizer(
             drawCircle(
                 color = accentSoft.copy(alpha = if (isActive) 0.36f else 0.19f),
                 radius = midR,
-                center = Offset(cx, cy),
+                center = center,
                 style = Stroke(
                     width = 1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(dim * 0.025f, dim * 0.044f), innerOrbitDeg),
                 ),
             )
+            val nodeR = (dim * 0.015f).coerceIn(1.8.dp.toPx(), 3.2.dp.toPx())
             for (k in 0..1) {
                 val angleRad = Math.toRadians((innerOrbitDeg + k * 180f).toDouble())
                 val nx = cx + (midR * cos(angleRad)).toFloat()
                 val ny = cy + (midR * sin(angleRad)).toFloat()
                 drawCircle(
                     color = if (k == 0) accentSoft.copy(alpha = 0.92f) else primaryColor.copy(alpha = 0.72f),
-                    radius = (dim * 0.015f).coerceIn(1.8.dp.toPx(), 3.2.dp.toPx()),
+                    radius = nodeR,
                     center = Offset(nx, ny),
                 )
             }
 
             // 5. Six floating micro-energy particles orbiting gracefully around the core
-            val particleCount = 6
             val baseAngle = if (isActive) fastScanDeg * 0.75f else outerOrbitDeg
-            for (i in 0 until particleCount) {
-                val aRad = Math.toRadians((baseAngle + i * (360.0 / particleCount)))
+            for (i in 0 until 6) {
+                val aRad = Math.toRadians((baseAngle + i * 60.0))
                 val orbitRx = dim * (0.40f + (i % 3) * 0.032f)
                 val orbitRy = dim * (0.38f + ((i + 1) % 3) * 0.030f)
                 val wobble = sin(phase + i * 1.1f) * dim * 0.012f
@@ -276,29 +319,21 @@ fun FridayVisualizer(
             val sphereR = dim * 0.312f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        secondaryColor.copy(alpha = if (isActive) 0.36f else 0.20f),
-                        coreSurface.copy(alpha = 0.93f),
-                        coreSurface.copy(alpha = 0.97f),
-                    ),
+                    colors = sphereFillColors,
                     center = Offset(cx, cy - sphereR * 0.24f),
                     radius = sphereR * 1.25f,
                 ),
                 radius = sphereR,
-                center = Offset(cx, cy),
+                center = center,
             )
             drawCircle(
                 brush = Brush.linearGradient(
-                    colors = listOf(
-                        accentSoft.copy(alpha = if (isActive) 0.62f else 0.32f),
-                        primaryColor.copy(alpha = 0.28f),
-                        secondaryColor.copy(alpha = 0.44f),
-                    ),
+                    colors = sphereStrokeColors,
                     start = Offset(cx - sphereR, cy - sphereR),
                     end = Offset(cx + sphereR, cy + sphereR),
                 ),
                 radius = sphereR,
-                center = Offset(cx, cy),
+                center = center,
                 style = Stroke(width = 1.3.dp.toPx()),
             )
 
@@ -310,30 +345,31 @@ fun FridayVisualizer(
             val startX = cx - totalWidth / 2f
             val minH = barWidth * 1.6f
             val maxH = sphereR * 1.28f
-            val weights = floatArrayOf(0.36f, 0.62f, 0.86f, 1.0f, 0.86f, 0.62f, 0.36f)
+            val cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
 
             for (i in 0 until barCount) {
                 val p = phase + i * 0.58f
+                val w = FILAMENT_WEIGHTS[i]
                 val factor = when (state) {
                     AssistantState.IDLE -> {
                         val b = ((sin(p * 0.9f) + 1f) * 0.5f)
-                        0.11f + b * 0.22f * weights[i]
+                        0.11f + b * 0.22f * w
                     }
                     AssistantState.THINKING -> {
                         val wave = ((sin(phase * 2.8f - i * 0.72f) + 1f) * 0.5f)
-                        0.18f + wave * 0.66f * weights[i]
+                        0.18f + wave * 0.66f * w
                     }
                     AssistantState.LISTENING -> {
                         val ripple = ((sin(p * 2.6f) + 1f) * 0.5f)
-                        (0.18f + (smoothAmp * 0.76f + ripple * 0.24f) * weights[i]).coerceIn(0.14f, 1f)
+                        (0.18f + (smoothAmp * 0.76f + ripple * 0.24f) * w).coerceIn(0.14f, 1f)
                     }
                     AssistantState.SPEAKING -> {
                         val cadence = ((sin(p * 2.2f) + 1f) * 0.5f)
-                        (0.20f + (smoothAmp * 0.70f + cadence * 0.28f) * weights[i]).coerceIn(0.16f, 1f)
+                        (0.20f + (smoothAmp * 0.70f + cadence * 0.28f) * w).coerceIn(0.16f, 1f)
                     }
                     AssistantState.AWAITING_CONFIRMATION -> {
                         val pulse = ((sin(phase * 1.6f) + 1f) * 0.5f)
-                        0.22f + pulse * 0.38f * weights[i]
+                        0.22f + pulse * 0.38f * w
                     }
                     AssistantState.ERROR -> {
                         if (i == 3) 0.38f else 0.10f
@@ -343,21 +379,16 @@ fun FridayVisualizer(
                 val h = minH + (maxH - minH) * factor
                 val x = startX + i * (barWidth + spacing)
                 val topY = cy - h / 2f
-                val radius = CornerRadius(barWidth / 2f, barWidth / 2f)
 
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(
-                            accentSoft.copy(alpha = 0.98f),
-                            primaryColor.copy(alpha = 0.94f),
-                            secondaryColor.copy(alpha = 0.86f),
-                        ),
+                        colors = filamentColors,
                         startY = topY,
                         endY = topY + h,
                     ),
                     topLeft = Offset(x, topY),
                     size = Size(barWidth, h),
-                    cornerRadius = radius,
+                    cornerRadius = cornerRadius,
                 )
             }
         }

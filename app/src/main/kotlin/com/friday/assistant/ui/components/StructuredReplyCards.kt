@@ -282,23 +282,23 @@ internal fun buildCardFreshnessFooter(
 
     if (okTools.isEmpty()) return null
 
-    // Extract patch/source metadata from matching tool output preview when available
+    // Extract patch/source metadata from matching tool output preview when available (clean names, never "API")
     val sourceLabel = when (section.kind) {
-        ReplyTopicKind.WEATHER -> "Open-Meteo live"
+        ReplyTopicKind.WEATHER -> "Open-Meteo"
         ReplyTopicKind.VALORANT -> {
             val valPreview = okTools.firstOrNull { it.toolName == "valorant_esports" }?.outputPreview.orEmpty()
             val patchMatch = Regex("""released\s+([^\n]+?)\)(?:\n|$)""").find(valPreview)?.groupValues?.getOrNull(1)?.trim()
-            if (!patchMatch.isNullOrBlank()) "Riot API & VLR.gg · Patch $patchMatch" else "Riot API & VLR.gg"
+            if (!patchMatch.isNullOrBlank()) "Riot & VLR.gg · Patch $patchMatch" else "Riot & VLR.gg"
         }
-        ReplyTopicKind.DEALS -> "Steam PH & GamerPower live"
-        ReplyTopicKind.GAMING -> "IGN · PC Gamer · Dexerto live"
-        ReplyTopicKind.TWITCH -> "Twitch Helix live"
-        ReplyTopicKind.NEWS -> "PH & Local News live"
+        ReplyTopicKind.DEALS -> "Steam PH & GamerPower"
+        ReplyTopicKind.GAMING -> "IGN · PC Gamer · Dexerto"
+        ReplyTopicKind.TWITCH -> "Twitch"
+        ReplyTopicKind.NEWS -> "PH & Local News"
         ReplyTopicKind.GENERAL -> when {
-            okTools.any { it.toolName == "get_weather" } -> "Open-Meteo live"
-            okTools.any { it.toolName == "valorant_esports" } -> "Riot API & VLR.gg"
-            okTools.any { it.toolName == "gaming_community" } -> "Steam PH & GamerPower live"
-            okTools.any { it.toolName == "web_research" || it.toolName == "world_monitor" } -> "Live web cross-check"
+            okTools.any { it.toolName == "get_weather" } -> "Open-Meteo"
+            okTools.any { it.toolName == "valorant_esports" } -> "Riot & VLR.gg"
+            okTools.any { it.toolName == "gaming_community" } -> "Steam PH & GamerPower"
+            okTools.any { it.toolName == "web_research" || it.toolName == "world_monitor" } -> "Web cross-check"
             else -> null
         }
         ReplyTopicKind.PERSONAL -> null

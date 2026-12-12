@@ -161,6 +161,10 @@ class SecurityPolicyAndParserTest {
         assertEquals(ToolNames.GET_WEATHER, weather?.toolName)
         assertEquals("Tokyo", weather?.arguments?.get("city"))
 
+        val weatherNow = parser.parse("what is the weather in Tokyo right now?")
+        assertEquals(ToolNames.GET_WEATHER, weatherNow?.toolName)
+        assertEquals("Tokyo", weatherNow?.arguments?.get("city"))
+
         val torch = parser.parse("Turn on flashlight")
         assertEquals(ToolNames.TOGGLE_FLASHLIGHT, torch?.toolName)
         assertEquals("true", torch?.arguments?.get("state"))

@@ -183,7 +183,8 @@ class LocalIntentParser {
 
         // 11. Weather
         WEATHER_REGEX.find(raw)?.let { match ->
-            val city = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            val rawCity = match.groupValues.getOrNull(1)?.trim().orEmpty()
+            val city = WEATHER_TRAILING_NOISE.replace(rawCity, "").trim().trimEnd(',', '.')
             return ParsedLocalIntent(
                 toolName = ToolNames.GET_WEATHER,
                 arguments = if (city.isNotEmpty()) mapOf("city" to city) else emptyMap(),
@@ -212,6 +213,9 @@ class LocalIntentParser {
         private val CALC_REGEX = Regex("""^(?:calculate|compute|what\s+is|eval)\s+([0-9+\-*/().\s]+)\??$""")
         private val OPEN_APP_REGEX = Regex("""(?i)^(?:open|launch)\s+([A-Za-z0-9\s._+\-]{2,32})$""")
         private val WEATHER_REGEX = Regex("""(?i)^(?:what(?:'s| is)\s+the\s+)?weather(?:\s+(?:in|for|at)\s+([A-Za-z\s,\-]{2,48}))?\??$""")
+        private val WEATHER_TRAILING_NOISE = Regex(
+            """(?i)(?:\s+(?:right\s+now|currently|today|tonight|tomorrow|this\s+morning|this\s+afternoon|this\s+evening|now|please|po))+\s*$""",
+        )
     }
 }
 
