@@ -16,6 +16,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 data class NeuralVoicePreset(
@@ -62,6 +63,8 @@ class NeuralVoiceSynthesizer(
     private val diagnostics: DiagnosticStore? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
+    // Session cooldown for models that returned HTTP 429 limit:0 or daily quota exhausted
+    private val modelCooldownUntilMs = ConcurrentHashMap<String, Long>()
 
     suspend fun synthesizeWithGemini(
         text: String,
@@ -123,7 +126,15 @@ class NeuralVoiceSynthesizer(
         }.toString()
 
         var lastError = "Gemini neural voice unavailable."
+        val nowMs = System.currentTimeMillis()
         for (ttsModel in GEMINI_TTS_MODELS) {
+            val cooldownKey = "${apiKey.hashCode()}:$ttsModel"
+            val blockedUntil = modelCooldownUntilMs[cooldownKey] ?: 0L
+            if (blockedUntil > nowMs) {
+                lastError = "Gemini TTS ($ttsModel) quota cooldown active — using instant HD fallback."
+                continue
+            }
+
             val endpoint = "${geminiBaseUrl.trimEnd('/')}/v1beta/models/$ttsModel:generateContent"
             val req = Request.Builder()
                 .url(endpoint)
@@ -138,6 +149,17 @@ class NeuralVoiceSynthesizer(
                     if (!resp.isSuccessful) {
                         val err = extractError(body) ?: "HTTP ${resp.code}"
                         diagnostics?.warn("NeuralVoice", "Gemini TTS ($ttsModel) -> HTTP ${resp.code}: $err")
+                        if (resp.code == 429) {
+                            val lowerErr = err.lowercase()
+                            when {
+                                lowerErr.contains("limit: 0") -> {
+                                    modelCooldownUntilMs[cooldownKey] = nowMs + ZERO_QUOTA_COOLDOWN_MS
+                                }
+                                lowerErr.contains("per day") -> {
+                                    modelCooldownUntilMs[cooldownKey] = nowMs + DAILY_QUOTA_COOLDOWN_MS
+                                }
+                            }
+                        }
                         throw IllegalStateException("HTTP ${resp.code}: $err")
                     }
                     parseGeminiAudioResponse(body, ttsModel, voiceName)
@@ -233,6 +255,8 @@ class NeuralVoiceSynthesizer(
     companion object {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
         private val RATE_REGEX = Regex("""rate=(\d+)""")
+        private const val ZERO_QUOTA_COOLDOWN_MS = 6L * 60L * 60L * 1000L
+        private const val DAILY_QUOTA_COOLDOWN_MS = 15L * 60L * 1000L
 
         val GEMINI_TTS_MODELS = listOf(
             "gemini-2.5-flash-preview-tts",

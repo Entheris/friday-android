@@ -61,4 +61,24 @@ class AssistantReplyParserTest {
         assertEquals(ReplyTopicKind.VALORANT, parsed.cards[1].kind)
         assertEquals(ReplyTopicKind.DEALS, parsed.cards[2].kind)
     }
+
+    @Test
+    fun `accurately distinguishes local news, general gaming steam charts news, and valorant coaching updates`() {
+        assertEquals(
+            ReplyTopicKind.NEWS,
+            AssistantReplyParser.classifyTopic("In local news, Provincial Administrator recommended terminating the contract over a delayed Capitol project."),
+        )
+        assertEquals(
+            ReplyTopicKind.GAMING,
+            AssistantReplyParser.classifyTopic("In broader gaming updates, PC Gamer reports BioShock remake ambitions and Silksong surging up the Steam charts."),
+        )
+        assertEquals(
+            ReplyTopicKind.DEALS,
+            AssistantReplyParser.classifyTopic("Project Zomboid is currently marked down 40% to ₱449 on Steam Philippines."),
+        )
+        assertEquals(
+            ReplyTopicKind.VALORANT,
+            AssistantReplyParser.classifyTopic("Full Sense's coaching staff is structured differently, with cbbk handling head coaching duties."),
+        )
+    }
 }

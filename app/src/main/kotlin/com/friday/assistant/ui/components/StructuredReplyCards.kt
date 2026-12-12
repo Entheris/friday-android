@@ -151,18 +151,24 @@ object AssistantReplyParser {
         return when {
             l.contains("valorant") || l.contains("vct") || l.contains("vlr.gg") ||
                 l.contains("red bull home ground") || l.contains("paper rex") ||
+                l.contains("full sense") || l.contains("rex regum") ||
                 l.contains("sentinels") || l.contains("fnatic") || l.contains("radiant") ||
-                l.contains("patch version") -> ReplyTopicKind.VALORANT
+                l.contains("head coach") || l.contains("coaching staff") ||
+                l.contains("roster updates") || l.contains("patch version") -> ReplyTopicKind.VALORANT
 
-            l.contains("steam") || l.contains("percent off") || l.contains("% off") ||
+            l.contains("percent off") || l.contains("% off") || l.contains("marked down") ||
+                l.contains("on sale") || l.contains("discount") ||
                 l.contains("₱") || l.contains("giveaway") || l.contains("free game") ||
                 l.contains("free pc") || l.contains("epic games") || l.contains("itch.io") ||
-                l.contains("indiegala") || l.contains("project zomboid") || l.contains("spyro") -> ReplyTopicKind.DEALS
+                l.contains("indiegala") || l.contains("steam philippines") ||
+                l.contains("steam deal") || l.contains("top seller") ||
+                l.contains("project zomboid") || l.contains("spyro") -> ReplyTopicKind.DEALS
 
             l.contains("twitch") || l.contains("streamer") || l.contains("viewers") -> ReplyTopicKind.TWITCH
 
             l.contains("ign") || l.contains("pc gamer") || l.contains("dexerto") ||
                 l.contains("witcher") || l.contains("silksong") || l.contains("baldur") ||
+                l.contains("bioshock") || l.contains("steam charts") ||
                 l.contains("game awards") || l.contains("witchfire") || l.contains("gaming") ||
                 l.contains("esports") || l.contains("xbox") || l.contains("playstation") -> ReplyTopicKind.GAMING
 
@@ -171,7 +177,9 @@ object AssistantReplyParser {
                 l.contains("feels like") || l.contains("reaching a high of") -> ReplyTopicKind.WEATHER
 
             l.contains("bacolod") || l.contains("negros") || l.contains("philippines") ||
-                l.contains("local front") || l.contains("batang pinoy") || l.contains("mmff") ||
+                l.contains("local front") || l.contains("local news") ||
+                l.contains("provincial") || l.contains("capitol") || l.contains("city hall") ||
+                l.contains("mayor") || l.contains("batang pinoy") || l.contains("mmff") ||
                 l.contains("visayan") || l.contains("headline") || l.contains("code white") ||
                 l.contains("authorities") -> ReplyTopicKind.NEWS
 

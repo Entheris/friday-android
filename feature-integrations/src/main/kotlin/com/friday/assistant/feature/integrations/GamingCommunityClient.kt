@@ -220,26 +220,18 @@ class GamingCommunityClient(
         val list = mutableListOf<WorldHeadline>()
         for (i in 0 until minOf(items.length, maxItems)) {
             val el = items.item(i) as? Element ?: continue
-            val title = el.getElementsByTagName("title").item(0)?.textContent.orEmpty().cleanHtml()
+            val title = HtmlSanitizer.cleanHtml(el.getElementsByTagName("title").item(0)?.textContent.orEmpty())
             if (title.isBlank()) continue
-            val desc = el.getElementsByTagName("description").item(0)?.textContent.orEmpty().cleanHtml().take(180)
+            val desc = HtmlSanitizer.truncateCleanly(
+                HtmlSanitizer.cleanHtml(el.getElementsByTagName("description").item(0)?.textContent.orEmpty()),
+                180,
+            )
             val link = el.getElementsByTagName("link").item(0)?.textContent.orEmpty().trim()
             val pub = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim()
             list.add(WorldHeadline(source = source, title = title, summary = desc, link = link, published = pub, category = "Gaming"))
         }
         return list
     }
-
-    private fun String.cleanHtml(): String = this
-        .replace(Regex("<[^>]*>"), " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&#8217;", "'")
-        .replace("&#8220;", "\"")
-        .replace("&#8221;", "\"")
-        .replace(Regex("\\s+"), " ")
-        .trim()
 
     companion object {
         private const val CACHE_TTL_MS = 90_000L

@@ -169,16 +169,12 @@ class ValorantEsportsClient(
         val lines = mutableListOf<String>()
         for (i in 0 until minOf(items.length, 10)) {
             val el = items.item(i) as? Element ?: continue
-            val title = el.getElementsByTagName("title").item(0)?.textContent.orEmpty().trim()
+            val title = HtmlSanitizer.cleanHtml(el.getElementsByTagName("title").item(0)?.textContent.orEmpty())
             if (title.isBlank()) continue
-            val rawDesc = el.getElementsByTagName("description").item(0)?.textContent.orEmpty()
-                .replace(Regex("<[^>]*>"), " ")
-                .replace("&amp;", "&")
-                .replace("&quot;", "\"")
-                .replace("&#39;", "'")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-                .take(200)
+            val rawDesc = HtmlSanitizer.truncateCleanly(
+                HtmlSanitizer.cleanHtml(el.getElementsByTagName("description").item(0)?.textContent.orEmpty()),
+                200,
+            )
             val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent.orEmpty().trim().take(16)
             val searchable = "$title $rawDesc".lowercase()
             if (filter.isEmpty() || searchable.contains(filter)) {

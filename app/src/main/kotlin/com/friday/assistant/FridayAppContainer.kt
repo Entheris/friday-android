@@ -292,7 +292,7 @@ class FridayAppContainer(context: Context) {
                 return@register ToolExecutionResult.Failure("Both key and value are required to save memory.")
             }
             eventStore.upsertFact(MemoryFact(key = key, value = value, category = args["category"]?.ifBlank { "general" } ?: "general"))
-            ToolExecutionResult.Success("Saved to encrypted local memory: $key -> $value")
+            ToolExecutionResult.Success("Noted — saved '$key' as '$value' in encrypted local memory.")
         }
 
         toolRegistry.register(
@@ -363,7 +363,7 @@ class FridayAppContainer(context: Context) {
             val title = args["title"]?.trim().orEmpty()
             if (title.isEmpty()) return@register ToolExecutionResult.Failure("Note title cannot be empty.")
             eventStore.upsertNote(NoteItem(title = title, body = args["body"].orEmpty()))
-            ToolExecutionResult.Success("Note saved: \"$title\".")
+            ToolExecutionResult.Success("Noted — added \"$title\" to your personal list.")
         }
 
         toolRegistry.register(

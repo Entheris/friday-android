@@ -109,20 +109,13 @@ class WebResearchClient(
             val lines = mutableListOf<String>()
             for (i in 0 until minOf(items.length, 6)) {
                 val el = items.item(i) as? Element ?: continue
-                val title = el.getElementsByTagName("title").item(0)?.textContent?.trim().orEmpty()
+                val title = HtmlSanitizer.cleanHtml(el.getElementsByTagName("title").item(0)?.textContent.orEmpty())
                 if (title.isBlank()) continue
                 val pubDate = el.getElementsByTagName("pubDate").item(0)?.textContent?.trim().orEmpty()
-                val source = el.getElementsByTagName("source").item(0)?.textContent?.trim().orEmpty()
-                val rawDesc = el.getElementsByTagName("description").item(0)?.textContent.orEmpty()
-                    .replace(Regex("<[^>]*>"), " ")
-                    .replace("&amp;", "&")
-                    .replace("&quot;", "\"")
-                    .replace("&#39;", "'")
-                    .replace("&nbsp;", " ")
-                    .replace(Regex("\\s+"), " ")
-                    .trim()
+                val source = HtmlSanitizer.cleanHtml(el.getElementsByTagName("source").item(0)?.textContent.orEmpty())
+                val rawDesc = HtmlSanitizer.cleanHtml(el.getElementsByTagName("description").item(0)?.textContent.orEmpty())
                 val usefulSnippet = if (rawDesc.length > title.length + 25) {
-                    " — ${rawDesc.removePrefix(title).trim().take(180)}"
+                    " — ${HtmlSanitizer.truncateCleanly(rawDesc.removePrefix(title).trim(), 180)}"
                 } else {
                     ""
                 }
@@ -197,13 +190,8 @@ class WebResearchClient(
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code} fetching $url")
             val html = resp.body?.string().orEmpty().take(120_000)
-            val stripped = html
-                .replace(Regex("(?is)<script.*?</script>"), " ")
-                .replace(Regex("(?is)<style.*?</style>"), " ")
-                .replace(Regex("<[^>]+>"), " ")
-                .replace(Regex("\\s+"), " ")
-                .trim()
-            "Fetched excerpt from $url:\n${stripped.take(1200)}"
+            val stripped = HtmlSanitizer.cleanHtml(html)
+            "Fetched excerpt from $url:\n${HtmlSanitizer.truncateCleanly(stripped, 1200)}"
         }
     }
 

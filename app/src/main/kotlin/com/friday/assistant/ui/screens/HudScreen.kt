@@ -85,6 +85,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -619,7 +621,9 @@ fun HudScreen(
                                     }
                                 },
                             ),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics { contentDescription = "Ask FRIDAY input" },
                         )
                     }
 
@@ -760,11 +764,19 @@ private fun buildTailoredFollowUps(uiState: FridayUiState): List<Pair<String, St
     val city = uiState.settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
     val tools = last.toolTrace.map { it.toolName }.toSet()
     val lower = last.content.lowercase()
-    val favTeam = uiState.memoryFacts.firstOrNull {
-        it.key.contains("team", ignoreCase = true) || it.key.contains("valorant", ignoreCase = true)
+    val favTeam = uiState.memoryFacts.firstOrNull { fact ->
+        val k = fact.key.lowercase()
+        (k.contains("team") || k.contains("esports") || k.contains("org") || k.contains("club")) &&
+            !k.contains("agent") && !k.contains("weapon") && !k.contains("map") && !k.contains("rank")
     }?.value?.take(24)
 
     return when {
+        ToolNames.GET_WEATHER in tools -> listOf(
+            "$city local news" to "Give me the latest news in $city right now",
+            "Valorant updates" to "Give me latest Valorant updates and matches",
+            "My open notes" to "List my notes",
+        )
+
         ToolNames.VALORANT_ESPORTS in tools || lower.contains("valorant") || lower.contains("vct") -> buildList {
             if (!favTeam.isNullOrBlank()) {
                 add("$favTeam updates" to "Check the latest Valorant matches and news for $favTeam")
@@ -784,12 +796,6 @@ private fun buildTailoredFollowUps(uiState: FridayUiState): List<Pair<String, St
             "$city weather" to "What is the weather in ${uiState.settings.defaultCity}?",
             "Valorant & Gaming" to "Catch me up on Valorant esports and Steam PH deals",
             "PH national headlines" to "Give me today's top Philippines national news headlines",
-        )
-
-        ToolNames.GET_WEATHER in tools -> listOf(
-            "$city local news" to "Give me the latest news in $city right now",
-            "Valorant updates" to "Give me latest Valorant updates and matches",
-            "My open notes" to "List my notes",
         )
 
         ToolNames.SAVE_MEMORY in tools || ToolNames.ADD_NOTE in tools -> listOf(

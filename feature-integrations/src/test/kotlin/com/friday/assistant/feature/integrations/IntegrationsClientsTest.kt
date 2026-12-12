@@ -424,4 +424,20 @@ class IntegrationsClientsTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun `html sanitizer decodes numeric and hex entities, strips wordpress trailer, and truncates cleanly at word boundary`() {
+        val raw = "<p>Rescue crews helped coastal creatures.&#8230; Officials say it&#8217;s a &ldquo;milestone&#x201D; &amp;#8211; great news.</p> The post Rescue story appeared first on Visayan Daily Star."
+        val cleaned = HtmlSanitizer.cleanHtml(raw)
+        assertTrue("Expected ellipsis decoded: $cleaned", cleaned.contains("creatures.…"))
+        assertTrue("Expected smart apostrophe decoded: $cleaned", cleaned.contains("it’s") || cleaned.contains("it's"))
+        assertTrue("Expected no raw entity codes left: $cleaned", !cleaned.contains("&#"))
+        assertTrue("Expected WordPress trailer removed: $cleaned", !cleaned.contains("appeared first on"))
+
+        val longSentence = "Provincial authorities inspected the new riverside flood barrier project in Bacolod City ahead of the weekend."
+        val truncated = HtmlSanitizer.truncateCleanly(longSentence, 54)
+        assertTrue("Should end with clean ellipsis: $truncated", truncated.endsWith("…"))
+        assertTrue("Should not cut mid-word 'flood': $truncated", !truncated.endsWith("floo…") && !truncated.endsWith("barri…"))
+        assertTrue("Should stay within budget + ellipsis: ${truncated.length}", truncated.length <= 55)
+    }
 }

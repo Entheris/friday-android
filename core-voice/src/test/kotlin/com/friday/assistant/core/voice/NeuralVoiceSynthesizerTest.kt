@@ -116,4 +116,27 @@ class NeuralVoiceSynthesizerTest {
         assertTrue(lead.length in 75..250)
         assertTrue(rest.startsWith("On the sports front"))
     }
+
+    @Test
+    fun `gemini tts caches limit-zero 429 models so subsequent calls skip wasted retries`() = runTest {
+        val server = MockWebServer()
+        // Call 1: flash returns transient 503, pro returns 429 limit: 0 -> pro gets cached on cooldown
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"Temporary load"}}"""))
+        server.enqueue(MockResponse().setResponseCode(429).setBody("""{"error":{"message":"Quota exceeded, limit: 0, model: gemini-2.5-pro-tts"}}"""))
+        // Call 2: flash returns 503 again -> pro MUST be skipped (total server requests stays 3, not 4!)
+        server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"Temporary load"}}"""))
+        server.start()
+        try {
+            val synth = NeuralVoiceSynthesizer(
+                geminiApiKeyProvider = { "gem-free-tier-key" },
+                openAiApiKeyProvider = { null },
+                geminiBaseUrl = server.url("/").toString(),
+            )
+            assertTrue(synth.synthesizeWithGemini("First line").isFailure)
+            assertTrue(synth.synthesizeWithGemini("Second line").isFailure)
+            assertEquals("Expected pro limit:0 model to be skipped on 2nd attempt", 3, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

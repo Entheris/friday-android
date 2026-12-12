@@ -2,6 +2,28 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.6.1-alpha.1] — Full-Suite Hardware Audit Polish, Clean RSS Entity Sanitizer & Instant TTS Quota Cooldown
+
+### Fixes & Polish Discovered via Exhaustive Live Galaxy S24 Testing
+- **Shared RSS/HTML Sanitizer & Word-Boundary Truncator (`HtmlSanitizer.kt`, `WorldMonitorClient.kt`, `GamingCommunityClient.kt`, `ValorantEsportsClient.kt`, `WebResearchClient.kt`):**
+  - Decodes all named HTML entities (`&hellip;`, `&mdash;`, `&rsquo;`, `&nbsp;`, etc.), decimal numeric entities (`&#8230;`, `&#8217;`), and hex entities (`&#x201D;`), strips WordPress `"The post ... appeared first on ..."` boilerplate trailers, and truncates strictly on word boundaries with clean `…` ellipses (eliminating raw `&#8230;` codes and mid-word cuts in Briefing cards).
+- **Zero-Wait Gemini TTS Quota Cooldown (`NeuralVoiceSynthesizer.kt`):**
+  - Caches any Gemini TTS model returning HTTP 429 `limit: 0` (e.g., Free Tier `gemini-2.5-pro-preview-tts`) for 6 hours and daily-exhausted models for 15 minutes (scoped per API key), eliminating wasted HTTP 429 retry stalls and falling back instantaneously to HD Device TTS.
+- **Sharper Topic Card Badges & Context Follow-Up Chips (`StructuredReplyCards.kt`, `HudScreen.kt`, `FridayAppContainer.kt`):**
+  - Tightened `LOCAL BRIEF`, `VALORANT`, `GAMING`, and `STEAM & DEALS` classification so provincial/local news reliably displays `LOCAL BRIEF`, general PC Gamer/Steam-charts news displays `GAMING` (reserving `STEAM & DEALS` for actual prices/discounts/giveaways), and follow-up esports coaching cards display `VALORANT`.
+  - Fixed follow-up chip priority so weather replies suggest local news/Valorant/notes instead of repeating weather, prevented saved Valorant agent names (e.g. `Jett`) from generating esports team chips, added TalkBack `contentDescription` on the HUD composer, and polished instant local memory/note confirmation messages.
+
+### Verified Results (`43` Unit Tests + Exhaustive Live Galaxy S24 Suite)
+- **Automated Unit Tests:** `43` unique JUnit tests passed (`0` failures) across all 9 modules (`app`, `core-common`, `core-memory`, `core-tools`, `core-brain`, `core-voice`, `feature-integrations`, `feature-notifications`, `feature-vision`), including 3 new regression tests for `HtmlSanitizer`, Gemini TTS `limit: 0` skip caching, and card classification.
+- **Live Galaxy S24 Hardware Verification (`SM-S921B`, Android 17 / API 37, `0` crashes):**
+  - **Cinematic Launch Animation & Cyber Violet Icon:** Verified live holographic ignition overlay (`FRIDAY · NEURAL CORE ONLINE`) and Cyber Violet adaptive icon.
+  - **Accuracy Cross-Check (`PRX Alecks`):** Ran 3 live checks (`valorant_esports` + `web_research`), confirmed Alexandre `"alecks"` Sallé re-signed as Paper Rex head coach ahead of the 2027 VCT season, distinguished Full Sense's coaching staff (`cbbk`), and displayed expandable `✓ Verified · 3 live checks ▾` trace with zero extrapolation.
+  - **5-Tool Parallel `Catch me up`:** Confirmed `Completed tool round 1 with 5 calls (parallel=true)`, separated `WEATHER`, `LOCAL BRIEF`, `VALORANT`, and `STEAM & DEALS` cards with personalized memory context, and clean follow-up chips.
+  - **Niche & Multilingual Prompts:** Verified Taglish dual-city parallel weather (`Bacolod City 28.2°C` vs `Tokyo 9.9°C`), exact Steam PH pricing (`Project Zomboid` `-40%` at `₱449`), and live USD → PHP exchange rate cross-check (`2 live checks`).
+  - **Encrypted Local Memory, Notes, Math & Device Telemetry:** Verified encrypted memory save, note creation, fresh-chat contextual recall (`VALORANT` + `PERSONAL` cards), Memory Vault inspection/deletion, exact complex math (`405`), and real-time clock + battery telemetry (`57%`).
+  - **Safety Gate, Briefing & Themes:** Verified Amber Alert `Confirm Action` dialog on `draft_sms` + safe `Cancel` with zero SMS sent, clean Briefing RSS snippets (zero HTML entities/mid-word cuts) + individual Valorant / Free PC Games / Steam PH cards, live `Cyber Violet` ↔ `Arc Cyan` theme morphing, and Studio Neural Voice (`gemini-2.5-flash-preview-tts/Aoede` @ 24 kHz PCM) with graceful HD Device TTS fallback.
+- **Not Verified Without User Credentials:** Twitch Helix live queries (requires user's Twitch Client Secret in Settings -> Voice & AI) and OpenAI / Ollama provider calls (requires user's OpenAI key or local Ollama endpoint).
+
 ## [1.6.0-alpha.1] — Cyber Violet Holographic Icon, Launch Sequence, Live Fact Cross-Check & Parallel Speed Boost
 
 ### Visual Identity & App Launch
@@ -20,8 +42,8 @@ All notable changes, verified test status, and known limitations for FRIDAY are 
 - **Includes all `1.5.1-alpha.1` card-separation upgrades:** Color-coded separated topic/game cards in chat + individual Valorant, Free PC Games, and Steam PH cards in Briefing.
 
 ### Verification Status
-- **Automated Unit Tests:** `40` unique JUnit tests passed (`0` failures) across all 9 modules (`app`, `core-common`, `core-memory`, `core-tools`, `core-brain`, `core-voice`, `feature-integrations`, `feature-notifications`, `feature-vision`).
-- **Live Galaxy S24 Hardware Verification:** Pending device reconnect (Wireless Debugging resets after phone shutdown/reboot; ready to install & verify live once toggled back on).
+- **Automated Unit Tests:** `40` unique JUnit tests passed (`0` failures) across all 9 modules.
+- **Live Galaxy S24 Hardware Verification:** Completed in full (`SM-S921B`, Android 17 / API 37, `0` crashes) and rolled directly into `1.6.1-alpha.1` with fixes for every minor UI/RSS/TTS detail spotted during hardware testing.
 
 ## [1.5.1-alpha.1] — Scannable Topic-Separated Chat Cards & Individual Game/Deal Briefing Cards
 

@@ -38,7 +38,7 @@ data class WorldMonitorSnapshot(
         headlines.take(maxItems).forEachIndexed { index, item ->
             appendLine("${index + 1}. [${item.category} / ${item.source}] ${item.title}")
             if (item.summary.isNotBlank()) {
-                appendLine("   ${item.summary.take(160)}")
+                appendLine("   ${HtmlSanitizer.truncateCleanly(item.summary, 160)}")
             }
         }
         if (failedSources.isNotEmpty()) {
@@ -116,9 +116,9 @@ class WorldMonitorClient(
         val rssItems = doc.getElementsByTagName("item")
         for (i in 0 until minOf(rssItems.length, maxItems)) {
             val el = rssItems.item(i) as? Element ?: continue
-            val title = childText(el, "title").cleanHtml()
+            val title = HtmlSanitizer.cleanHtml(childText(el, "title"))
             if (title.isBlank()) continue
-            val desc = childText(el, "description").cleanHtml().take(220)
+            val desc = HtmlSanitizer.truncateCleanly(HtmlSanitizer.cleanHtml(childText(el, "description")), 220)
             val link = childText(el, "link")
             val pub = childText(el, "pubDate")
             results.add(WorldHeadline(sourceLabel, title, desc, link, pub, category))
@@ -129,9 +129,12 @@ class WorldMonitorClient(
             val atomEntries = doc.getElementsByTagName("entry")
             for (i in 0 until minOf(atomEntries.length, maxItems)) {
                 val el = atomEntries.item(i) as? Element ?: continue
-                val title = childText(el, "title").cleanHtml()
+                val title = HtmlSanitizer.cleanHtml(childText(el, "title"))
                 if (title.isBlank()) continue
-                val desc = (childText(el, "summary").ifBlank { childText(el, "content") }).cleanHtml().take(220)
+                val desc = HtmlSanitizer.truncateCleanly(
+                    HtmlSanitizer.cleanHtml(childText(el, "summary").ifBlank { childText(el, "content") }),
+                    220,
+                )
                 val linkEl = el.getElementsByTagName("link").item(0) as? Element
                 val link = linkEl?.getAttribute("href").orEmpty().ifBlank { childText(el, "link") }
                 val pub = childText(el, "updated").ifBlank { childText(el, "published") }
@@ -186,14 +189,4 @@ class WorldMonitorClient(
             else -> "World"
         }
     }
-
-    private fun String.cleanHtml(): String = this
-        .replace(Regex("<[^>]*>"), " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace(Regex("\\s+"), " ")
-        .trim()
 }
