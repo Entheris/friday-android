@@ -2,6 +2,27 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual Android device.
 
+## [1.8.6-alpha.1] — Continuous Streaming Wake Word, Non-Cutoff Voice Capture & Content-Invariant Owner Voice Identifier
+
+### Continuous Real-Time Streaming "Hey FRIDAY" Wake Word
+- **Replaced Brittle RMS Burst-Cutting with Continuous Streaming On-Device SODA (`WakeWordEngine.kt`, `VoiceController.kt`):**
+  - Root causes found in live Galaxy S24 logs: (1) our old RMS `startGate` was blind to normal desk-distance voice on Samsung's raw no-AGC `VOICE_RECOGNITION` mic; (2) slicing bursts with zero leading silence clipped opening `"H"`/`"F"` fricatives and made `en-GB` SODA return `error=7` or `"Hey friendly"`; and (3) the wake chime used `USAGE_ASSISTANCE_SONIFICATION` (stream 1 / system volume = muted on DND!).
+  - Built `VoiceController.openStreamingWakeSession()` feeding live 50ms AGC-normalized PCM frames continuously into Android 13+ `SpeechRecognizer.createOnDeviceSpeechRecognizer()` (`AMBIENT_CONTINUOUS`) with real-time `onPartialResults` spotting (zero system beep, zero RMS gate guesswork) while keeping a 3.5s raw untouched PCM ring buffer for Owner Voice Lock verification.
+  - Added prefixed phonetic coverage (`"hey friendly"`, `"hey fried"`, `"hey frida"`, `"hey freddy"`) while keeping standalone matching strictly `"friday"`/`"fry day"`/`"fridays"` so normal conversation never false-triggers.
+  - Switched listening chime audio attributes to `AudioAttributes.USAGE_ASSISTANT` (unmuted media/assistant stream) so the futuristic 2-note wake chime is clearly audible even when system/ring volume is muted.
+
+### Eliminated Mid-Sentence Voice Cutoffs
+- **Generous Natural Pacing & Sensitive Soft-Syllable Hold (`VoiceUtteranceRecorder.kt`, `VoiceController.kt`, `SpeakerVoiceprintEngine.kt`):**
+  - Widened active command pause tolerance from `1.15s` to **`2.2s`** (`silenceHoldMs = 2200L`) and max continuous duration from `12s` to **`20s`** (`maxDurationMs = 20_000L`).
+  - Lowered speech-hold gate to `max(0.0080, floor * 1.28)` with soft-consonant peak helper (`peak > 720`) so softer mid-sentence syllables never prematurely end recording.
+  - Added 250ms leading silence + clean software gain normalization (`normalizePcmForAsr`) before piping command PCM into on-device ASR so opening consonants and quieter phrases transcribe cleanly.
+
+### Stronger Owner Voice Identifier & Live Identity UI
+- **Content-Invariant Vocal-Tract Timbre Verifier (`SpeakerVoiceprintEngine.kt`, `Models.kt`, `SettingsDiagnosticsScreen.kt`, `FridayViewModel.kt`):**
+  - Diagnosed from live S24 logs where the owner's own voice scored `0.75 < 0.76` (rejected by `0.01`) due to volatile MFCC/pitch std-dev swings across different sentences.
+  - Upgraded `SpeakerVoiceprintExtractor.verify()` (100% compatible with existing enrolled voiceprints, zero re-enrollment needed!) to weight the content-invariant 14-dim **Core Vocal-Tract Signature** (12 MFCC means + median pitch F0 + mean spectral centroid) at `65%` + full 28-dim vector at `35%`, paired with a tighter F0 anatomy guard (`<=16%` confirmation boost, `>28%` firm impostor penalty) and softer desk-distance extraction support (`p95Rms >= 0.0080f`).
+  - Expanded encrypted enrollment capacity to `8` samples, calibrated strictness tiers (`68%` / `74%` / `82%`), upgraded voice message badges to `✓ Owner verified · XX% · XXX Hz`, and added a live **Owner Identity Match Meter** & median pitch profile card in **Settings → Owner Voice Lock**.
+
 ## [1.8.5-alpha.1] — Wake-Word Consistency, Live Listening Prompts & Ultra-Fast Music/Thinking Optimizations
 
 ### Reliable "Hey FRIDAY" Wake Word & Unmistakable Listening Prompts

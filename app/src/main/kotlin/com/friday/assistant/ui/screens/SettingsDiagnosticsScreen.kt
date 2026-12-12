@@ -373,7 +373,10 @@ fun SettingsDiagnosticsScreen(
                     }
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                ) {
                     Button(
                         onClick = onEnrollOwnerVoice,
                         enabled = !uiState.isRecordingOwnerVoice,
@@ -408,17 +411,67 @@ fun SettingsDiagnosticsScreen(
                     Text(uiState.ownerVoiceStatus, style = MaterialTheme.typography.bodySmall, color = FridayColors.AccentSoft)
                 }
 
-                uiState.lastVoiceVerification?.let { v ->
-                    val badgeColor = if (v.isOwner) FridayColors.Emerald else FridayColors.Crimson
+                val enrolledPitches = uiState.ownerVoiceSamples.map { it.meanPitchHz }.filter { it > 65f }.sorted()
+                if (enrolledPitches.isNotEmpty()) {
+                    val medianHz = enrolledPitches[enrolledPitches.size / 2].toInt()
                     Text(
-                        text = "${if (v.isOwner) "Verified" else "Rejected"} · score ${String.format("%.2f", v.similarityScore)} / ${String.format("%.2f", v.threshold)} · ${String.format("%.0f", v.estimatedPitchHz)} Hz",
+                        text = "Enrolled owner timbre profile: ~$medianHz Hz median pitch · $sampleCount/${OwnerVoiceprintStore.MAX_SAMPLES} samples",
                         style = MaterialTheme.typography.labelSmall,
-                        color = badgeColor,
+                        color = FridayColors.TextSecondary,
                     )
                 }
 
+                uiState.lastVoiceVerification?.let { v ->
+                    val badgeColor = if (v.isOwner) FridayColors.Emerald else FridayColors.Crimson
+                    val matchPct = (v.similarityScore * 100f).toInt().coerceIn(0, 100)
+                    val reqPct = (v.threshold * 100f).toInt().coerceIn(0, 100)
+                    Surface(
+                        color = badgeColor.copy(alpha = 0.10f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(0.75.dp, badgeColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (v.isOwner) "✓ Owner Identity Matched" else "✕ Voice Not Recognized",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = badgeColor,
+                                )
+                                Text(
+                                    text = "$matchPct% (need $reqPct%) · ${v.estimatedPitchHz.toInt()} Hz",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = badgeColor,
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                                    .background(FridayColors.HudSurface),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth(v.similarityScore.coerceIn(0.05f, 1f))
+                                        .height(5.dp)
+                                        .clip(RoundedCornerShape(3.dp))
+                                        .background(badgeColor),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Text(
-                    "Filters other speakers on-device using MFCC + pitch analysis. Not an anti-replay biometric; typed chat stays available as a fallback.",
+                    "Identifies your vocal-tract timbre (MFCC means + pitch F0 + centroid) strictly on-device. Record up to 8 samples in different rooms for highest accuracy.",
                     style = MaterialTheme.typography.labelSmall,
                     color = FridayColors.TextMuted,
                 )

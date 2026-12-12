@@ -97,9 +97,9 @@ object SpeakerVoiceprintExtractor {
         // inflated maxRms and wiped out real voiced frames on handheld phone mics).
         val sortedRms = frameRms.sorted()
         val p95Rms = sortedRms[((sortedRms.size - 1) * 0.95).toInt().coerceIn(0, sortedRms.lastIndex)]
-        if (p95Rms < 0.014f) return null // Too quiet / pure room silence
+        if (p95Rms < 0.0080f) return null // Too quiet / pure room silence
 
-        val energyGate = maxOf(0.011f, p95Rms * 0.17f)
+        val energyGate = maxOf(0.0062f, p95Rms * 0.14f)
         val mfccFrames = mutableListOf<FloatArray>()
         val pitchSamples = mutableListOf<Float>()
         val centroidSamples = mutableListOf<Float>()
@@ -260,34 +260,58 @@ object SpeakerVoiceprintExtractor {
             )
         }
 
-        // Centroid embedding of enrolled owner samples
+        // Centroid embedding of enrolled owner samples (full 28-dim + content-invariant 14-dim core timbre)
         val centroid = FloatArray(dim)
         for (sample in validTemplates) {
             for (i in 0 until dim) centroid[i] += sample.embedding[i]
         }
         val normalizedCentroid = normalizeL2(centroid).toList()
 
-        val centroidSim = cosineSimilarity(extracted.embedding, normalizedCentroid)
-        val bestSampleSim = validTemplates.maxOf { cosineSimilarity(extracted.embedding, it.embedding) }
-        var combined = (0.58f * centroidSim + 0.42f * bestSampleSim).coerceIn(-1f, 1f)
+        val fullCentroidSim = cosineSimilarity(extracted.embedding, normalizedCentroid)
+        val fullBestSampleSim = validTemplates.maxOf { cosineSimilarity(extracted.embedding, it.embedding) }
+        val fullSim = (0.55f * fullCentroidSim + 0.45f * fullBestSampleSim).coerceIn(-1f, 1f)
 
-        // Apply pitch sanity check if both candidate and owner have valid F0 estimates
+        // Content-invariant Core Vocal-Tract Signature: MFCC means (0..11) + median pitch F0 (24) + mean spectral centroid (26).
+        // Unlike MFCC/pitch std devs (which vary widely between flat statements and short questions), these 14 dims capture
+        // the speaker's stable vocal-tract anatomy across completely different spoken words and sentences!
+        var combined = if (dim >= 27) {
+            val candCore = extractCoreTimbreSlice(extracted.embedding)
+            val templateCores = validTemplates.map { extractCoreTimbreSlice(it.embedding) }
+            val coreCentroidRaw = FloatArray(candCore.size)
+            for (tc in templateCores) {
+                for (i in tc.indices) coreCentroidRaw[i] += tc[i]
+            }
+            val coreCentroid = normalizeL2(coreCentroidRaw).toList()
+            val coreCentroidSim = cosineSimilarity(candCore, coreCentroid)
+            val coreBestSim = templateCores.maxOf { cosineSimilarity(candCore, it) }
+            val timbreSim = (0.55f * coreCentroidSim + 0.45f * coreBestSim).coerceIn(-1f, 1f)
+            (0.65f * timbreSim + 0.35f * fullSim).coerceIn(0f, 1f)
+        } else {
+            fullSim.coerceIn(0f, 1f)
+        }
+
+        // Pitch anatomy check: reward tight F0 consistency with owner, firmly penalize noticeably different speakers (>28% diff)
         val ownerPitches = validTemplates.map { it.meanPitchHz }.filter { it > 65f }
         if (extracted.meanPitchHz > 65f && ownerPitches.isNotEmpty()) {
-            val ownerMeanPitch = ownerPitches.average().toFloat()
-            val pitchRatioDiff = abs(extracted.meanPitchHz - ownerMeanPitch) / ownerMeanPitch
-            // Voices differing by >35% in fundamental frequency incur an acoustic penalty
-            if (pitchRatioDiff > 0.35f) {
-                val penalty = ((pitchRatioDiff - 0.35f) * 0.45f).coerceAtMost(0.30f)
+            val sortedPitches = ownerPitches.sorted()
+            val ownerMedianPitch = sortedPitches[sortedPitches.size / 2]
+            val pitchRatioDiff = abs(extracted.meanPitchHz - ownerMedianPitch) / ownerMedianPitch
+            if (pitchRatioDiff <= 0.16f && combined >= 0.62f) {
+                combined = (combined + 0.025f).coerceAtMost(0.99f)
+            } else if (pitchRatioDiff > 0.28f) {
+                val penalty = ((pitchRatioDiff - 0.28f) * 0.55f).coerceAtMost(0.35f)
                 combined = (combined - penalty).coerceAtLeast(0f)
             }
         }
 
         val matched = combined >= threshold
+        val pct = (combined * 100f).toInt().coerceIn(0, 100)
+        val reqPct = (threshold * 100f).toInt().coerceIn(0, 100)
+        val pitchInfo = if (extracted.meanPitchHz > 65f) " · ${extracted.meanPitchHz.toInt()} Hz" else ""
         val reason = if (matched) {
-            "Owner voice verified (score ${String.format("%.2f", combined)} >= ${String.format("%.2f", threshold)})."
+            "Owner verified ($pct% match$pitchInfo)."
         } else {
-            "Voice rejected — not recognized as owner (score ${String.format("%.2f", combined)} < ${String.format("%.2f", threshold)})."
+            "Voice rejected — not recognized as owner ($pct% match, need $reqPct%$pitchInfo)."
         }
 
         return SpeakerVerificationResult(
@@ -298,6 +322,18 @@ object SpeakerVoiceprintExtractor {
             voicedFrames = extracted.voicedFrames,
             reason = reason,
         )
+    }
+
+    /**
+     * Extracts L2-normalized content-invariant vocal-tract timbre dimensions (12 MFCC means + median F0 + mean centroid)
+     * from a 28-dim embedding, keeping 100% compatibility with already-enrolled owner voiceprints.
+     */
+    private fun extractCoreTimbreSlice(embedding: List<Float>): List<Float> {
+        val core = FloatArray(14)
+        for (i in 0 until 12) core[i] = embedding[i]
+        core[12] = embedding[24]
+        core[13] = embedding[26]
+        return normalizeL2(core).toList()
     }
 
     /**
@@ -322,7 +358,7 @@ object SpeakerVoiceprintExtractor {
         val sorted = rmsValues.sorted()
         val p20 = sorted[((sorted.size - 1) * 0.20).toInt().coerceIn(0, sorted.lastIndex)]
         val p95 = sorted[((sorted.size - 1) * 0.95).toInt().coerceIn(0, sorted.lastIndex)]
-        val gate = maxOf(0.012f, p20 * 2.0f, p95 * 0.18f)
+        val gate = maxOf(0.0075f, p20 * 1.85f, p95 * 0.14f)
 
         // Require 3 consecutive voiced frames (~48ms) so an isolated click/tap spike at the edge
         // doesn't prevent leading/trailing silence from being trimmed cleanly.
@@ -341,13 +377,13 @@ object SpeakerVoiceprintExtractor {
             }
         }
 
-        val padSamples = (SAMPLE_RATE_HZ * 220L / 1000L).toInt()
+        val padSamples = (SAMPLE_RATE_HZ * 300L / 1000L).toInt()
         val sliceStart = if (firstVoiced >= 0) {
             (firstVoiced * FRAME_HOP - padSamples).coerceAtLeast(0)
         } else {
             0
         }
-        val maxSamples = SAMPLE_RATE_HZ * maxSeconds.coerceIn(2, 12)
+        val maxSamples = SAMPLE_RATE_HZ * maxSeconds.coerceIn(2, 20)
         val rawEnd = if (lastVoiced >= 0) {
             (lastVoiced * FRAME_HOP + FRAME_SIZE + padSamples).coerceAtMost(pcm16k.size)
         } else {
@@ -576,11 +612,13 @@ class OwnerVoiceprintStore(
 
     companion object {
         private const val KEY_SAMPLES = "encrypted_owner_samples"
-        const val MAX_SAMPLES = 5
+        const val MAX_SAMPLES = 8
         val ENROLLMENT_PROMPTS = listOf(
             "Hey FRIDAY, this is my voice. Activate owner voice lock.",
             "FRIDAY, check my schedule, set a five minute timer, and open world monitor.",
             "Good evening FRIDAY, verify my voiceprint and keep all other voices out.",
+            "Hey FRIDAY, play my favorite song on Spotify right now.",
+            "Hey FRIDAY, what is the weather in Bacolod City today?",
         )
     }
 }

@@ -69,18 +69,16 @@ class VoiceUtteranceRecorder {
     }
 
     /**
-     * Records a full spoken command with adaptive ambient noise-floor VAD:
-     * stops cleanly ~1.15s after the user finishes speaking (comfortable mid-sentence room
-     * while staying snappy), or immediately when user taps Stop [stopEarly].
-     * When [skipTapBlanking] is true (e.g. triggered by "Hey FRIDAY" wake word), capture begins immediately
-     * without discarding the initial 220ms screen-tap window.
+     * Records a full spoken command with generous adaptive ambient noise-floor VAD:
+     * waits for ~2.2s of genuine silence after your last word (never cutting you off mid-sentence
+     * or on softer syllables!), supports up to 20s continuous speech, or stops immediately when tapping Stop [stopEarly].
      */
     @SuppressLint("MissingPermission")
     fun recordSpokenCommand(
-        maxDurationMs: Long = 12_000L,
-        silenceHoldMs: Long = 1150L,
+        maxDurationMs: Long = 20_000L,
+        silenceHoldMs: Long = 2200L,
         skipTapBlanking: Boolean = false,
-        noSpeechTimeoutMs: Long = 5200L,
+        noSpeechTimeoutMs: Long = 6000L,
         onComplete: (Result<ShortArray>) -> Unit,
     ) {
         cancel()
@@ -135,7 +133,7 @@ class VoiceUtteranceRecorder {
         var discardedWarmup = 0
         var noiseCalibSum = 0.0
         var noiseCalibCount = 0
-        var noiseFloorRms = 0.009f
+        var noiseFloorRms = 0.006f
         var consecutiveVoicedChunks = 0
         var speechDetected = false
         var lastSpeechMs = System.currentTimeMillis()
@@ -160,14 +158,14 @@ class VoiceUtteranceRecorder {
                 }
                 val rms = sqrt(sumSq / read).toFloat()
 
-                // Discard the initial ~220ms after tapping the orb (screen tap thud) while sampling
+                // Discard the initial ~200ms after tapping the orb (screen tap thud) while sampling
                 // the room's ambient noise floor (fan/AC/PC hum) on the trailing warmup chunks.
                 if (discardedWarmup < tapBlankingSamples) {
                     discardedWarmup += read
-                    if (discardedWarmup >= (sampleRate * 100L / 1000L) && rms < 0.08f) {
+                    if (discardedWarmup >= (sampleRate * 100L / 1000L) && rms < 0.05f) {
                         noiseCalibSum += rms
                         noiseCalibCount++
-                        noiseFloorRms = (noiseCalibSum / noiseCalibCount).toFloat().coerceIn(0.004f, 0.045f)
+                        noiseFloorRms = (noiseCalibSum / noiseCalibCount).toFloat().coerceIn(0.003f, 0.025f)
                     }
                     _amplitude.value = 0.14f
                     continue
@@ -177,17 +175,18 @@ class VoiceUtteranceRecorder {
                 offset += read
 
                 // Visual amplitude normalized above ambient floor so the waveform dances crisply to speech
-                val aboveFloor = (rms - noiseFloorRms * 0.7f).coerceAtLeast(0f)
-                _amplitude.value = (0.12f + aboveFloor * 7.5f).coerceIn(0.10f, 1f)
+                val aboveFloor = (rms - noiseFloorRms * 0.65f).coerceAtLeast(0f)
+                _amplitude.value = (0.12f + aboveFloor * 9.0f).coerceIn(0.10f, 1f)
 
                 val now = System.currentTimeMillis()
-                // Adaptive hysteresis thresholds: prevents fan/AC background hum from holding VAD open for 10s
-                val speechStartRms = maxOf(0.020f, noiseFloorRms * 2.25f)
-                val speechHoldRms = maxOf(0.014f, noiseFloorRms * 1.55f)
+                // Sensitive adaptive hysteresis: catches natural & softer mid-sentence syllables on no-AGC
+                // VOICE_RECOGNITION mics without letting steady fan/AC hum hold VAD open forever.
+                val speechStartRms = maxOf(0.012f, noiseFloorRms * 1.85f)
+                val speechHoldRms = maxOf(0.0080f, noiseFloorRms * 1.28f)
                 val chunkHasVoice = if (!speechDetected) {
-                    rms >= speechStartRms || (peak > 1250 && rms >= speechHoldRms)
+                    rms >= speechStartRms || (peak > 800 && rms >= speechHoldRms)
                 } else {
-                    rms >= speechHoldRms
+                    rms >= speechHoldRms || peak > 720
                 }
 
                 if (chunkHasVoice) {
@@ -200,12 +199,12 @@ class VoiceUtteranceRecorder {
                     consecutiveVoicedChunks = 0
                     // Slowly adapt noise floor downward if room gets quieter before speech begins
                     if (!speechDetected && rms < noiseFloorRms) {
-                        noiseFloorRms = noiseFloorRms * 0.85f + rms * 0.15f
+                        noiseFloorRms = (noiseFloorRms * 0.85f + rms * 0.15f).coerceIn(0.003f, 0.025f)
                     }
                 }
 
                 if (useVadAutoStop) {
-                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 850L)) {
+                    if (speechDetected && (now - lastSpeechMs >= silenceHoldMs) && (now - startMs >= 1100L)) {
                         break
                     }
                     if (!speechDetected && (now - startMs >= noSpeechTimeoutMs)) {

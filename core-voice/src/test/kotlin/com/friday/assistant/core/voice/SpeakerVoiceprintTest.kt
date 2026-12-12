@@ -94,6 +94,28 @@ class SpeakerVoiceprintTest {
         )
     }
 
+    @Test
+    fun `content-invariant core timbre verifier accepts softer owner voice while blocking different speaker`() {
+        val enroll1 = synthesizeVoice(f0Hz = 128.0, formants = doubleArrayOf(500.0, 1480.0, 2450.0), durationSec = 1.6)
+        val enroll2 = synthesizeVoice(f0Hz = 132.0, formants = doubleArrayOf(515.0, 1510.0, 2490.0), durationSec = 1.6)
+        val templates = listOf(enroll1, enroll2).mapIndexed { idx, pcm ->
+            val ext = SpeakerVoiceprintExtractor.extract(pcm)!!
+            OwnerVoiceprintSample("c-$idx", "p-$idx", ext.embedding, ext.meanPitchHz, ext.voicedFrames)
+        }
+
+        // Softer desk-distance owner voice (scaled to 22% amplitude) with slight natural cadence shift
+        val softOwner = synthesizeVoice(f0Hz = 126.0, formants = doubleArrayOf(505.0, 1495.0, 2460.0), durationSec = 1.3)
+        val quietOwner = ShortArray(softOwner.size) { i -> (softOwner[i] * 0.22).toInt().toShort() }
+        val ownerCheck = SpeakerVoiceprintExtractor.verify(quietOwner, templates, threshold = 0.74f)
+        assertTrue("Softer desk-distance owner voice must verify cleanly (got ${ownerCheck.similarityScore}): ${ownerCheck.reason}", ownerCheck.isOwner)
+        assertTrue("Reason should report crisp percentage match: ${ownerCheck.reason}", ownerCheck.reason.contains("% match"))
+
+        // Different speaker at similar volume must still be rejected
+        val otherSpeaker = synthesizeVoice(f0Hz = 225.0, formants = doubleArrayOf(790.0, 2280.0, 3420.0), durationSec = 1.3)
+        val otherCheck = SpeakerVoiceprintExtractor.verify(otherSpeaker, templates, threshold = 0.74f)
+        assertFalse("Different speaker must remain rejected (got ${otherCheck.similarityScore})", otherCheck.isOwner)
+    }
+
     /**
      * Synthesizes a harmonic pulse train shaped by Gaussian vocal-tract formant resonances.
      */

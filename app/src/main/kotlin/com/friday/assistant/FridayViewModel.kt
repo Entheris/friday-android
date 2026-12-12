@@ -834,8 +834,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             viewModelScope.launch {
                 container.voiceController.playListeningCue(isWakeChime = fromWakeWord)
                 container.voiceUtteranceRecorder.recordSpokenCommand(
+                    maxDurationMs = 20_000L,
+                    silenceHoldMs = 2200L,
                     skipTapBlanking = fromWakeWord,
-                    noSpeechTimeoutMs = if (fromWakeWord) 6000L else 5000L,
+                    noSpeechTimeoutMs = if (fromWakeWord) 6500L else 5500L,
                 ) { result ->
                     result.fold(
                         onSuccess = { pcm ->
@@ -858,18 +860,19 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                 scheduleWakeWordRecoveryAfterError()
                             } else {
                                 container.diagnostics.info("OwnerVoiceLock", "Verified owner voice: ${verification.reason}")
-                                val scoreFmt = String.format("%.2f", verification.similarityScore)
+                                val matchPct = (verification.similarityScore * 100f).toInt().coerceIn(0, 100)
+                                val pitchTag = if (verification.estimatedPitchHz > 65f) " · ${verification.estimatedPitchHz.toInt()} Hz" else ""
                                 val rawDurMs = (pcm.size * 1000L) / SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ
-                                val badge = "Owner-verified voice (${String.format("%.1f", rawDurMs / 1000.0)}s · score $scoreFmt)"
+                                val badge = "✓ Owner verified · $matchPct%$pitchTag (${String.format("%.1f", rawDurMs / 1000.0)}s)"
                                 _uiState.update {
                                     it.copy(
                                         assistantState = AssistantState.THINKING,
                                         listeningTriggeredByWakeWord = false,
-                                        liveCaption = "Owner verified ($scoreFmt) — transcribing…",
+                                        liveCaption = "Owner verified ($matchPct%$pitchTag) — transcribing…",
                                     )
                                 }
                                 viewModelScope.launch {
-                                    val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 11)
+                                    val trimmed16k = SpeakerVoiceprintExtractor.trimSilence16k(pcm, maxSeconds = 19)
 
                                     // FAST PATH (Android 13+ / API 33+): Transcribe the exact owner-verified PCM locally
                                     // via Android SpeechRecognizer EXTRA_AUDIO_SOURCE (~300-600ms, ZERO cloud audio timeout!)
@@ -924,7 +927,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
                                                 it.copy(
                                                     assistantState = AssistantState.IDLE,
                                                     liveCaption = "Owner verified — voice upload stalled. Tap mic to speak again.",
-                                                    bannerMessage = "Owner voice verified ($scoreFmt), but audio transcription timed out. Tap mic to speak again.",
+                                                    bannerMessage = "Owner voice verified ($matchPct%), but audio transcription timed out. Tap mic to speak again.",
                                                 )
                                             }
                                             maybeStartWakeWordListener()
@@ -1202,6 +1205,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         val caps = container.probeCapabilities()
         if (!caps.hasRecordAudioPermission) return
         val phrase = container.settingsFlow.value.wakeWordPhrase.ifBlank { "hey friday" }
+        val useStreamingOnDevice = container.voiceController.isOnDeviceRecognitionAvailable
         val useLocalPhraseAsr = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
 
         container.wakeWordEngine.startListeningLoop(
@@ -1209,6 +1213,11 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             ownerSamplesProvider = { container.ownerVoiceprintStore.loadSamples() },
             requireOwnerVoice = { container.settingsFlow.value.ownerVoiceLockEnabled },
             ownerThresholdProvider = { container.settingsFlow.value.voiceLockStrictness.threshold },
+            streamingWakeSessionFactory = if (useStreamingOnDevice) {
+                { onHyps, onClosed -> container.voiceController.openStreamingWakeSession(onHyps, onClosed) }
+            } else {
+                null
+            },
             phraseHypothesesTranscriber = if (useLocalPhraseAsr) {
                 { pcm ->
                     container.voiceController.transcribePcmHypotheses(
@@ -1220,6 +1229,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             } else {
                 null
             },
+            onWakeTrace = { msg -> container.diagnostics.info("WakeWord", msg) },
             onSpeakerRejected = { rejection ->
                 container.diagnostics.warn("WakeWord", "Ignored non-owner wake word: ${rejection.reason}")
                 _uiState.update { it.copy(lastVoiceVerification = rejection) }

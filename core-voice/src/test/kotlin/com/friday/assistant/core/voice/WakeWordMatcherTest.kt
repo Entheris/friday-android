@@ -61,6 +61,20 @@ class WakeWordMatcherTest {
         assertTrue(m7)
         assertTrue("Expected extracted N-best command, got: '$cmd7'", cmd7 == "play Multo on Spotify")
 
+        // Real SODA en-GB phonetic slip ("Hey friendly") matches with prefix, while casual "very friendly" does NOT
+        val (m8, cmd8) = WakeWordMatcher.extractWakeCommand("Hey friendly")
+        assertTrue("Expected 'Hey friendly' phonetic wake match", m8)
+        assertTrue(cmd8.isEmpty())
+        val (m9, _) = WakeWordMatcher.extractWakeCommand("He is very friendly today")
+        assertFalse("Must NOT false-trigger on standalone 'friendly'", m9)
+
+        // Software ASR gain normalization boosts quiet speech cleanly without clipping
+        val quietPcm = ShortArray(4000) { i -> (sin(2.0 * PI * 300.0 * i / 16000.0) * 1400.0).toInt().toShort() }
+        val boosted = VoiceController.normalizePcmForAsr(quietPcm)
+        val quietPeak = quietPcm.maxOf { kotlin.math.abs(it.toInt()) }
+        val boostedPeak = boosted.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Expected ASR normalizer to boost quiet peak ($quietPeak -> $boostedPeak)", boostedPeak > quietPeak * 2)
+
         // Listening chime synthesizer produces clean non-empty bounded PCM
         val wakePcm = VoiceController.synthesizeListeningCuePcm(isWakeChime = true)
         val tapPcm = VoiceController.synthesizeListeningCuePcm(isWakeChime = false)

@@ -14,8 +14,10 @@ import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.io.OutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -100,6 +102,10 @@ class VoiceController(
 
     val isSpeechRecognitionAvailable: Boolean
         get() = runCatching { SpeechRecognizer.isRecognitionAvailable(context) }.getOrDefault(false)
+
+    val isOnDeviceRecognitionAvailable: Boolean
+        get() = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
 
     fun initializeTts(preferredVoiceName: String = "", speechRate: Float = 1.02f, pitch: Float = 1.0f) {
         if (tts != null) return
@@ -596,8 +602,8 @@ class VoiceController(
                     // EXTRA_LANGUAGE requires a BCP-47 String (e.g. "en-US"), never a Locale object
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
-                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1800)
                 }
                 recognizer.startListening(intent)
             }.onFailure { err ->
@@ -611,8 +617,8 @@ class VoiceController(
 
     /**
      * Plays an ultra-short, futuristic synthesized acoustic listening cue (0ms network, zero external assets)
-     * so the user hears immediately when "Hey FRIDAY" wakes up or when the mic opens.
-     * Suspends briefly (~115ms for wake chime, ~65ms for tap cue) so the tone finishes cleanly BEFORE
+     * on `USAGE_ASSISTANT` (unmuted assistant/media audio stream — never silently muted by DND system volume!).
+     * Suspends briefly (~125ms for wake chime, ~65ms for tap cue) so the tone finishes cleanly BEFORE
      * the microphone recorder opens and never leaks into voice capture.
      */
     suspend fun playListeningCue(isWakeChime: Boolean = true) = withContext(Dispatchers.IO) {
@@ -627,7 +633,7 @@ class VoiceController(
             val track = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build(),
                 )
@@ -644,7 +650,7 @@ class VoiceController(
             try {
                 track.write(pcm, 0, pcm.size)
                 track.play()
-                val durationMs = (pcm.size * 1000L / sampleRate) + 25L
+                val durationMs = (pcm.size * 1000L / sampleRate) + 30L
                 delay(durationMs)
             } finally {
                 runCatching {
@@ -653,6 +659,135 @@ class VoiceController(
                 }
             }
         }
+    }
+
+    /**
+     * Opens a live, silent, zero-beep continuous on-device SpeechRecognizer session backed by a
+     * ParcelFileDescriptor PCM pipe (Android 13+ / API 33+).
+     * Streams live 50ms audio frames straight into Google SODA (`AMBIENT_CONTINUOUS`) so "Hey FRIDAY"
+     * is spotted directly from real-time partial results without brittle RMS threshold guesswork!
+     */
+    fun openStreamingWakeSession(
+        onHypotheses: (List<String>, Boolean) -> Unit,
+        onSessionClosed: (Int) -> Unit,
+    ): StreamingWakePipe? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val hasOnDevice = runCatching { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }.getOrDefault(false)
+        if (!hasOnDevice) return null
+
+        return runCatching {
+            val pipe = ParcelFileDescriptor.createPipe()
+            val readFd = pipe[0]
+            val writeFd = pipe[1]
+            val writeStream: OutputStream = ParcelFileDescriptor.AutoCloseOutputStream(writeFd)
+            val closed = AtomicBoolean(false)
+            var recognizerRef: SpeechRecognizer? = null
+
+            fun notifyClosed(code: Int) {
+                if (closed.compareAndSet(false, true)) {
+                    runCatching { writeStream.close() }
+                    runCatching { readFd.close() }
+                    mainHandler.post {
+                        runCatching {
+                            recognizerRef?.cancel()
+                            recognizerRef?.destroy()
+                        }
+                        recognizerRef = null
+                    }
+                    onSessionClosed(code)
+                }
+            }
+
+            mainHandler.post {
+                if (closed.get()) return@post
+                runCatching {
+                    val recognizer = SpeechRecognizer.createOnDeviceSpeechRecognizer(context.applicationContext)
+                    recognizerRef = recognizer
+                    recognizer.setRecognitionListener(
+                        object : RecognitionListener {
+                            override fun onReadyForSpeech(params: Bundle?) {}
+                            override fun onBeginningOfSpeech() {}
+                            override fun onRmsChanged(rmsdB: Float) {}
+                            override fun onBufferReceived(buffer: ByteArray?) {}
+                            override fun onEndOfSpeech() {}
+                            override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                            override fun onPartialResults(partialResults: Bundle?) {
+                                if (closed.get()) return
+                                val hyps = partialResults
+                                    ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                    ?.map { it.trim() }
+                                    ?.filter { it.isNotEmpty() }
+                                    ?.distinct()
+                                    .orEmpty()
+                                if (hyps.isNotEmpty()) {
+                                    onHypotheses(hyps, false)
+                                }
+                            }
+
+                            override fun onResults(results: Bundle?) {
+                                if (!closed.get()) {
+                                    val hyps = results
+                                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                                        ?.map { it.trim() }
+                                        ?.filter { it.isNotEmpty() }
+                                        ?.distinct()
+                                        .orEmpty()
+                                    if (hyps.isNotEmpty()) {
+                                        onHypotheses(hyps, true)
+                                    }
+                                }
+                                notifyClosed(0)
+                            }
+
+                            override fun onError(error: Int) {
+                                notifyClosed(error)
+                            }
+                        },
+                    )
+
+                    val languageTag = Locale.getDefault().toLanguageTag().ifBlank { "en-US" }
+                    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+                        putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                        putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
+                        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 15_000)
+                        putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 12_000)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE, readFd)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_CHANNEL_COUNT, 1)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+                        putExtra(RecognizerIntent.EXTRA_AUDIO_SOURCE_SAMPLING_RATE, SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ)
+                    }
+                    recognizer.startListening(intent)
+                }.onFailure { err ->
+                    diagnostics.warn("VoiceController", "Streaming wake ASR failed to open: ${err.message}")
+                    notifyClosed(-1)
+                }
+            }
+
+            object : StreamingWakePipe {
+                override val isClosed: Boolean
+                    get() = closed.get()
+
+                override fun writePcmBytes(bytes: ByteArray, length: Int): Boolean {
+                    if (closed.get()) return false
+                    return runCatching {
+                        writeStream.write(bytes, 0, length)
+                        true
+                    }.getOrElse {
+                        notifyClosed(-2)
+                        false
+                    }
+                }
+
+                override fun close() {
+                    notifyClosed(0)
+                }
+            }
+        }.getOrNull()
     }
 
     /**
@@ -692,9 +827,11 @@ class VoiceController(
             return Result.failure(IllegalStateException("No Android SpeechRecognizer service available."))
         }
 
-        val pcmBytes = ByteArray(pcm16k.size * 2)
-        for (i in pcm16k.indices) {
-            val s = pcm16k[i].toInt()
+        // Normalize softer VOICE_RECOGNITION PCM gain cleanly before piping into on-device ASR
+        val normalizedPcm = normalizePcmForAsr(pcm16k)
+        val pcmBytes = ByteArray(normalizedPcm.size * 2)
+        for (i in normalizedPcm.indices) {
+            val s = normalizedPcm[i].toInt()
             pcmBytes[i * 2] = (s and 0xFF).toByte()
             pcmBytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
         }
@@ -818,6 +955,8 @@ class VoiceController(
                 scope.launch {
                     runCatching {
                         ParcelFileDescriptor.AutoCloseOutputStream(writeFd).use { os ->
+                            // Prepend 250ms leading silence so SODA AGC/endpointer never clips opening "H"/"F" consonants
+                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 25 / 100))
                             var off = 0
                             val step = 3200 // 100ms chunks
                             while (off < pcmBytes.size) {
@@ -825,8 +964,8 @@ class VoiceController(
                                 os.write(pcmBytes, off, len)
                                 off += len
                             }
-                            // Append 350ms trailing silence so endpointer commits the final word cleanly
-                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 35 / 100))
+                            // Append 400ms trailing silence so endpointer commits the final word cleanly
+                            os.write(ByteArray(SpeakerVoiceprintExtractor.SAMPLE_RATE_HZ * 2 * 40 / 100))
                             os.flush()
                         }
                     }.onFailure { err ->
@@ -908,8 +1047,26 @@ class VoiceController(
         private val WHITESPACE_REGEX = Regex("""\s+""")
 
         /**
+         * Software gain normalizer strictly for ASR recognition copies (never modifies raw Owner Voiceprint PCM).
+         * Gently boosts quiet/desk-distance VOICE_RECOGNITION speech up to 3.8x without clipping so SODA decodes crisply.
+         */
+        internal fun normalizePcmForAsr(pcm16k: ShortArray): ShortArray {
+            if (pcm16k.isEmpty()) return pcm16k
+            var maxAbs = 0
+            for (s in pcm16k) {
+                val a = kotlin.math.abs(s.toInt())
+                if (a > maxAbs) maxAbs = a
+            }
+            if (maxAbs < 350 || maxAbs >= 16_000) return pcm16k
+            val gain = (17_500.0 / maxAbs.toDouble()).coerceIn(1.0, 3.8)
+            return ShortArray(pcm16k.size) { i ->
+                (pcm16k[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+            }
+        }
+
+        /**
          * Generates a crisp, pleasant futuristic listening chime (16-bit mono PCM).
-         * Wake chime: smooth 2-note rising harmonic D5 -> A5 (~115ms).
+         * Wake chime: smooth 2-note rising harmonic D5 -> A5 (~125ms).
          * Tap cue: subtle single soft ping (~60ms).
          */
         internal fun synthesizeListeningCuePcm(sampleRate: Int = 24_000, isWakeChime: Boolean = true): ShortArray {
@@ -919,11 +1076,11 @@ class VoiceController(
                     val t = i.toDouble() / sampleRate
                     val env = sin(PI * i / len)
                     val tone = sin(2.0 * PI * 740.0 * t) * 0.75 + sin(2.0 * PI * 1480.0 * t) * 0.25
-                    (tone * env * 6200.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                    (tone * env * 9500.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
                 }
             }
             val note1Len = (sampleRate * 55) / 1000
-            val note2Len = (sampleRate * 70) / 1000
+            val note2Len = (sampleRate * 75) / 1000
             val total = note1Len + note2Len
             return ShortArray(total) { i ->
                 val (localIdx, segLen, freq) = if (i < note1Len) {
@@ -934,7 +1091,7 @@ class VoiceController(
                 val t = localIdx.toDouble() / sampleRate
                 val env = sin(PI * localIdx / segLen)
                 val tone = sin(2.0 * PI * freq * t) * 0.78 + sin(2.0 * PI * (freq * 2.0) * t) * 0.22
-                (tone * env * 8200.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                (tone * env * 12_500.0).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
             }
         }
 

@@ -30,6 +30,15 @@ data class WakeWordTemplate(
 )
 
 /**
+ * Live streaming PCM pipe handle feeding a continuous on-device SpeechRecognizer session.
+ */
+interface StreamingWakePipe {
+    val isClosed: Boolean
+    fun writePcmBytes(bytes: ByteArray, length: Int = bytes.size): Boolean
+    fun close()
+}
+
+/**
  * Pure-Kotlin acoustic feature extractor & cosine similarity matcher for on-device wake-word enrollment.
  * Operates strictly locally on 16kHz PCM audio—no voice samples ever leave the phone.
  */
@@ -118,10 +127,13 @@ object WakeWordMatcher {
             .filter { it.isNotBlank() }
         val coreWord = phraseTokens.lastOrNull()?.takeIf { it.length >= 4 } ?: "friday"
 
-        // Flexible wake matcher: handles natural accents & fast speech ("hey friday", "ok fry day", "hey frida")
-        // while keeping standalone matches strict to "friday"/"fry day"/"fridays" so random words never false-trigger.
+        // Flexible wake matcher: handles natural accents & on-device SODA phonetic slips
+        // ("hey friday", "ok fry day", "hey friendly", "hey fried", "hey frida", "hey freddy")
+        // while keeping standalone matches strict to "friday"/"fry day"/"fridays" so normal speech never false-triggers.
         val wakeRegex = if (coreWord == "friday") {
-            Regex("""(?i)\b(?:(?:hey|ok|okay|hi|yo|hello|a)\s+(?:friday|fry\s*day|fridays|frida|freiday|fraiday)|(?:friday|fry\s*day|fridays))\b[\s,.:;!\-]*""")
+            Regex(
+                """(?i)\b(?:(?:hey|ok|okay|hi|yo|hello|a|eh|ay)\s+(?:friday|fry\s*day|fridays|frida|freiday|fraiday|friendly|fried|fraidy|freddy|freddie|pride\s*day)|(?:friday|fry\s*day|fridays))\b[\s,.:;!\-]*""",
+            )
         } else {
             Regex("""(?i)\b(?:(?:hey|ok|okay|hi)\s+)?${Regex.escape(coreWord)}\b[\s,.:;!\-]*""")
         }
@@ -147,14 +159,30 @@ object WakeWordMatcher {
 
     /**
      * Scans all N-best speech recognition hypotheses so minor first-hypothesis misrecognitions
-     * ("Hey fried" vs hypothesis #2 "Hey Friday") still trigger reliably.
+     * ("Hey fried" vs hypothesis #2 "Hey Friday") still trigger reliably — prioritizing hypotheses
+     * that explicitly contain the exact core wake word ("friday") over phonetic fallbacks.
      */
     fun extractWakeCommandFromHypotheses(
         hypotheses: List<String>,
         wakePhrase: String = "hey friday",
     ): Pair<Boolean, String> {
+        val coreWord = wakePhrase.lowercase()
+            .replace(Regex("""[^a-z0-9\s]"""), " ")
+            .split(Regex("""\s+"""))
+            .filter { it.isNotBlank() }
+            .lastOrNull()
+            ?.takeIf { it.length >= 4 } ?: "friday"
+
+        val ordered = if (coreWord == "friday") {
+            val exact = hypotheses.filter { it.contains("friday", ignoreCase = true) || it.contains("fry day", ignoreCase = true) }
+            val fuzzy = hypotheses.filterNot { it.contains("friday", ignoreCase = true) || it.contains("fry day", ignoreCase = true) }
+            exact + fuzzy
+        } else {
+            hypotheses
+        }
+
         var matchedEmpty = false
-        for (h in hypotheses) {
+        for (h in ordered) {
             val (found, cmd) = extractWakeCommand(h, wakePhrase)
             if (found) {
                 if (cmd.isNotBlank()) return true to cmd
@@ -286,14 +314,17 @@ class WakeWordEngine(
         ownerThresholdProvider: () -> Float = { 0.76f },
         phraseTranscriber: (suspend (ShortArray) -> String?)? = null,
         phraseHypothesesTranscriber: (suspend (ShortArray) -> List<String>)? = null,
+        streamingWakeSessionFactory: ((onHypotheses: (List<String>, Boolean) -> Unit, onSessionClosed: (Int) -> Unit) -> StreamingWakePipe?)? = null,
+        onWakeTrace: (String) -> Unit = {},
         onSpeakerRejected: (SpeakerVerificationResult) -> Unit = {},
         onWakeWordDetected: (Float, String) -> Unit,
         onError: (String) -> Unit,
     ) {
         stopListeningLoop()
+        val hasStreamingAsr = streamingWakeSessionFactory != null
         val hasPhraseAsr = phraseHypothesesTranscriber != null || phraseTranscriber != null
         val templates = profileStore.loadTemplates()
-        if (!hasPhraseAsr && templates.isEmpty()) {
+        if (!hasStreamingAsr && !hasPhraseAsr && templates.isEmpty()) {
             onError("Enroll at least one wake-word sample first in Settings -> Wake Word.")
             return
         }
@@ -329,15 +360,32 @@ class WakeWordEngine(
                 return@launch
             }
 
-            // 2.6s ring buffer captures the ENTIRE "Hey FRIDAY" phrase (or short one-breath command)
-            // instead of firing mid-syllable on a clipped 0.3s "Hey" fragment.
+            // 3.5s raw PCM ring buffer retains untouched microphone audio for accurate Owner Voice Lock verification
+            // while live AGC-boosted PCM streams continuously into on-device SODA (zero RMS threshold guesswork!).
             val sampleRate = WakeWordMatcher.SAMPLE_RATE_HZ
-            val ringSize = (sampleRate * 26) / 10 // 2.6s = 41,600 samples
+            val ringSize = (sampleRate * 35) / 10 // 3.5s = 56,000 samples
             val chunk = ShortArray(800) // 50ms chunks
+            val streamBytes = ByteArray(chunk.size * 2)
             val ring = ShortArray(ringSize)
             var ringPos = 0
+            var ringFilled = 0
 
-            var noiseFloorRms = 0.008f
+            // Continuous streaming SODA state (synchronized via wakeLock)
+            val wakeLock = Any()
+            var activePipe: StreamingWakePipe? = null
+            var pipeOpenedAtMs = 0L
+            var nextPipeRetryAtMs = 0L
+            var pendingMatched = false
+            var pendingIsFinal = false
+            var pendingCommand = ""
+            var pendingMatchedAtMs = 0L
+            var pendingLastUpdateMs = 0L
+            var pendingHeardRaw = ""
+            var agcGain = 1.2f
+            var streamNoiseFloorRms = 0.008f
+
+            // Fallback burst-detector state (Android 8-12 or if streaming session unavailable)
+            var noiseFloorRms = 0.006f
             var calibSum = 0.0
             var calibCount = 0
             var inBurst = false
@@ -347,9 +395,58 @@ class WakeWordEngine(
             var lastTriggerMs = 0L
             var detectedResult: Pair<Float, String>? = null
 
+            fun openFreshStreamingPipe(nowMs: Long) {
+                val factory = streamingWakeSessionFactory ?: return
+                runCatching { activePipe?.close() }
+                activePipe = null
+                val created = factory(
+                    { hyps, isFinal ->
+                        val (found, afterCmd) = WakeWordMatcher.extractWakeCommandFromHypotheses(hyps, wakePhrase)
+                        if (found) {
+                            val t = System.currentTimeMillis()
+                            synchronized(wakeLock) {
+                                if (!pendingMatched) {
+                                    pendingMatched = true
+                                    pendingMatchedAtMs = t
+                                }
+                                if (afterCmd.isNotBlank() || pendingCommand.isBlank()) {
+                                    pendingCommand = afterCmd
+                                }
+                                if (isFinal) pendingIsFinal = true
+                                pendingLastUpdateMs = t
+                                pendingHeardRaw = hyps.firstOrNull().orEmpty()
+                            }
+                        }
+                    },
+                    { _ ->
+                        // Session naturally finished (silence timeout or unrelated speech); loop will reopen silently
+                    },
+                )
+                if (created != null) {
+                    activePipe = created
+                    pipeOpenedAtMs = nowMs
+                } else {
+                    nextPipeRetryAtMs = nowMs + 1500L
+                }
+            }
+
+            fun extractRecentRawPcm(durationMs: Long): ShortArray {
+                val want = ((sampleRate * durationMs) / 1000L).toInt().coerceAtMost(ringFilled).coerceAtMost(ringSize)
+                if (want <= 0) return ShortArray(0)
+                return ShortArray(want) { idx ->
+                    val srcIdx = (ringPos - want + idx + ringSize) % ringSize
+                    ring[srcIdx]
+                }
+            }
+
             try {
                 recorder.startRecording()
                 _isListeningForWakeWord.value = true
+                if (hasStreamingAsr) {
+                    onWakeTrace("Continuous streaming on-device wake listener armed for \"$wakePhrase\"")
+                    openFreshStreamingPipe(System.currentTimeMillis())
+                }
+
                 while (isActive && listeningActive) {
                     val read = recorder.read(chunk, 0, chunk.size)
                     if (read <= 0) continue
@@ -365,25 +462,139 @@ class WakeWordEngine(
                         val n = s / 32768.0
                         sumSq += n * n
                     }
+                    if (ringFilled < ringSize) {
+                        ringFilled = (ringFilled + read).coerceAtMost(ringSize)
+                    }
                     val rms = sqrt(sumSq / read).toFloat()
+                    val now = System.currentTimeMillis()
 
-                    // Quick 200ms ambient noise-floor calibration (4 chunks)
-                    if (calibCount < 4) {
-                        if (rms < 0.06f) {
-                            calibSum += rms
-                            calibCount++
-                            noiseFloorRms = (calibSum / calibCount).toFloat().coerceIn(0.004f, 0.028f)
+                    // --- PRIMARY MODE (Android 13+): Continuous Real-Time Streaming SODA Wake Spotting ---
+                    if (hasStreamingAsr) {
+                        // Noise-gated smooth AGC: keeps quiet room fan/AC hum at unity gain (1.0x) so SODA
+                        // rests cleanly in silence, while boosting real speech up to 3.4x for crisp desk-distance pickup!
+                        val isLikelySpeech = rms >= maxOf(0.011f, streamNoiseFloorRms * 1.65f) || peak >= 750
+                        val targetGain = if (!isLikelySpeech) {
+                            streamNoiseFloorRms = (streamNoiseFloorRms * 0.92f + rms.coerceAtMost(0.022f) * 0.08f)
+                                .coerceIn(0.003f, 0.022f)
+                            1.0f
+                        } else when {
+                            peak > 11_000 -> (17_500f / peak.toFloat()).coerceIn(1.0f, 1.6f)
+                            else -> (13_000f / peak.coerceAtLeast(600).toFloat()).coerceIn(1.2f, 3.4f)
+                        }
+                        agcGain = if (targetGain < agcGain) {
+                            agcGain * 0.60f + targetGain * 0.40f
+                        } else {
+                            agcGain * 0.80f + targetGain * 0.20f
+                        }
+                        for (i in 0 until read) {
+                            val boosted = (chunk[i] * agcGain).toInt()
+                                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                            streamBytes[i * 2] = (boosted and 0xFF).toByte()
+                            streamBytes[i * 2 + 1] = ((boosted shr 8) and 0xFF).toByte()
+                        }
+
+                        // Maintain a continuously alive silent on-device pipe session (rotate every 24s if idle)
+                        val pipe = activePipe
+                        val needsReopen = pipe == null || pipe.isClosed ||
+                            (!synchronized(wakeLock) { pendingMatched } && (now - pipeOpenedAtMs) >= 24_000L)
+                        if (needsReopen && now >= nextPipeRetryAtMs) {
+                            openFreshStreamingPipe(now)
+                        }
+                        activePipe?.let { p ->
+                            if (!p.writePcmBytes(streamBytes, read * 2)) {
+                                activePipe = null
+                                nextPipeRetryAtMs = now + 220L
+                            }
+                        }
+
+                        // Check if continuous SODA spotted "Hey FRIDAY"
+                        var readyToFire = false
+                        var fireCommand = ""
+                        var heardRaw = ""
+                        synchronized(wakeLock) {
+                            if (pendingMatched) {
+                                val sinceLastUpdate = now - pendingLastUpdateMs
+                                val sinceFirstMatch = now - pendingMatchedAtMs
+                                val settleMs = if (pendingCommand.isNotBlank()) 620L else 320L
+                                if (pendingIsFinal || sinceLastUpdate >= settleMs || sinceFirstMatch >= 2400L) {
+                                    readyToFire = true
+                                    fireCommand = pendingCommand
+                                    heardRaw = pendingHeardRaw
+                                    pendingMatched = false
+                                    pendingIsFinal = false
+                                    pendingCommand = ""
+                                    pendingHeardRaw = ""
+                                }
+                            }
+                        }
+
+                        if (readyToFire) {
+                            if (now - lastTriggerMs < 1500L) continue
+                            onWakeTrace("Spotted wake phrase from \"$heardRaw\" (trailing='$fireCommand')")
+
+                            var allowTrigger = true
+                            var verifiedTrailing = fireCommand
+
+                            if (requireOwnerVoice()) {
+                                val ownerSamples = ownerSamplesProvider()
+                                if (ownerSamples.isNotEmpty()) {
+                                    val recentPcm = extractRecentRawPcm(2400L)
+                                    val baseThreshold = ownerThresholdProvider()
+                                    val wakeThreshold = if (fireCommand.isNotBlank()) {
+                                        (baseThreshold - 0.08f).coerceIn(0.60f, 0.72f)
+                                    } else {
+                                        (baseThreshold - 0.18f).coerceIn(0.48f, 0.62f)
+                                    }
+                                    val verification = SpeakerVoiceprintExtractor.verify(
+                                        pcmSamples = recentPcm,
+                                        enrolledSamples = ownerSamples,
+                                        threshold = wakeThreshold,
+                                    )
+                                    onWakeTrace("Wake owner check: isOwner=${verification.isOwner}, score=${String.format("%.2f", verification.similarityScore)}/${String.format("%.2f", wakeThreshold)}, frames=${verification.voicedFrames}")
+                                    if (!verification.isOwner) {
+                                        if (verification.voicedFrames >= 8) {
+                                            // Clear non-owner speaker detected -> block cleanly & reset pipe
+                                            allowTrigger = false
+                                            lastTriggerMs = now
+                                            onSpeakerRejected(verification)
+                                            runCatching { activePipe?.close() }
+                                            activePipe = null
+                                            nextPipeRetryAtMs = now + 250L
+                                        } else {
+                                            // Too soft/brief on 2-word wake phrase across the room -> open active command
+                                            // mic where full Owner Voice Lock verifies before ANY command runs!
+                                            verifiedTrailing = ""
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (allowTrigger) {
+                                lastTriggerMs = now
+                                listeningActive = false
+                                detectedResult = 0.96f to verifiedTrailing
+                                break
+                            }
                         }
                         continue
                     }
 
-                    val now = System.currentTimeMillis()
+                    // --- FALLBACK MODE (Android 8-12 or non-streaming device): Adaptive Burst Detection ---
+                    if (calibCount < 4) {
+                        if (rms < 0.05f) {
+                            calibSum += rms
+                            calibCount++
+                            noiseFloorRms = (calibSum / calibCount).toFloat().coerceIn(0.003f, 0.025f)
+                        }
+                        continue
+                    }
+
                     if (now - lastTriggerMs < 1800L) continue
 
-                    val startGate = maxOf(0.018f, noiseFloorRms * 2.15f)
-                    val holdGate = maxOf(0.013f, noiseFloorRms * 1.45f)
+                    val startGate = maxOf(0.012f, noiseFloorRms * 1.90f)
+                    val holdGate = maxOf(0.0085f, noiseFloorRms * 1.35f)
                     val chunkVoiced = if (!inBurst) {
-                        rms >= startGate || (peak > 1150 && rms >= holdGate)
+                        rms >= startGate || (peak > 850 && rms >= holdGate)
                     } else {
                         rms >= holdGate
                     }
@@ -398,34 +609,27 @@ class WakeWordEngine(
                         }
                         lastVoicedMs = now
                     } else if (!inBurst) {
-                        // Track ambient floor smoothly so transient noise never locks the threshold high
-                        val clampedRms = rms.coerceAtMost(0.028f)
+                        val clampedRms = rms.coerceAtMost(0.025f)
                         noiseFloorRms = if (clampedRms < noiseFloorRms) {
-                            (noiseFloorRms * 0.85f + clampedRms * 0.15f).coerceIn(0.004f, 0.028f)
+                            (noiseFloorRms * 0.85f + clampedRms * 0.15f).coerceIn(0.003f, 0.025f)
                         } else {
-                            (noiseFloorRms * 0.97f + clampedRms * 0.03f).coerceIn(0.004f, 0.028f)
+                            (noiseFloorRms * 0.97f + clampedRms * 0.03f).coerceIn(0.003f, 0.025f)
                         }
                     }
 
-                    // Wait for the spoken wake phrase to finish (300ms settle or 2.2s max burst)
                     val burstFinished = inBurst && (
                         (now - lastVoicedMs >= 300L) ||
                             (now - burstStartMs >= 2200L)
                         )
                     if (!burstFinished) continue
 
-                    val hadEnoughSpeech = voicedChunksInBurst >= 3 // >= 150ms voiced
+                    val hadEnoughSpeech = voicedChunksInBurst >= 3
                     inBurst = false
                     voicedChunksInBurst = 0
                     if (!hadEnoughSpeech) continue
 
-                    // Extract the cleanly completed burst from the ring buffer
                     val burstMs = (now - burstStartMs + 320L).coerceIn(900L, 2600L)
-                    val extractLen = ((sampleRate * burstMs) / 1000L).toInt().coerceAtMost(ringSize)
-                    val ordered = ShortArray(extractLen) { idx ->
-                        val srcIdx = (ringPos - extractLen + idx + ringSize) % ringSize
-                        ring[srcIdx]
-                    }
+                    val ordered = extractRecentRawPcm(burstMs)
                     val trimmed = SpeakerVoiceprintExtractor.trimSilence16k(ordered, maxSeconds = 3)
                     if (trimmed.size < 2800) continue
 
@@ -433,8 +637,6 @@ class WakeWordEngine(
                     var matchScore = 0f
                     var trailingCommand = ""
 
-                    // Primary on Android 13+: On-device N-best phrase recognition (requires actually hearing "friday" —
-                    // checks all hypotheses for consistent pickup while never false-triggering on knocks/taps!)
                     if (hasPhraseAsr) {
                         val hypotheses = runCatching {
                             when {
@@ -452,7 +654,6 @@ class WakeWordEngine(
                             }
                         }
                     } else if (templates.isNotEmpty()) {
-                        // Offline Android 8-12 fallback: Acoustic template contour matcher
                         val sig = WakeWordMatcher.extractSignature(trimmed)
                         val score = WakeWordMatcher.bestMatchScore(sig, templates)
                         if (score >= threshold) {
@@ -463,25 +664,26 @@ class WakeWordEngine(
 
                     if (!matched) continue
 
-                    // Owner Voice Lock check with calibrated short-phrase tolerance
                     if (requireOwnerVoice()) {
                         val ownerSamples = ownerSamplesProvider()
                         if (ownerSamples.isNotEmpty()) {
                             val baseThreshold = ownerThresholdProvider()
                             val effectiveThreshold = if (trailingCommand.isNotBlank()) {
-                                (baseThreshold - 0.10f).coerceIn(0.60f, 0.72f)
+                                (baseThreshold - 0.08f).coerceIn(0.60f, 0.72f)
                             } else {
-                                (baseThreshold - 0.26f).coerceIn(0.46f, 0.60f)
+                                (baseThreshold - 0.18f).coerceIn(0.48f, 0.62f)
                             }
                             val verification = SpeakerVoiceprintExtractor.verify(
                                 pcmSamples = trimmed,
                                 enrolledSamples = ownerSamples,
                                 threshold = effectiveThreshold,
                             )
-                            if (!verification.isOwner) {
+                            if (!verification.isOwner && verification.voicedFrames >= 8) {
                                 lastTriggerMs = now
                                 onSpeakerRejected(verification)
                                 continue
+                            } else if (!verification.isOwner) {
+                                trailingCommand = ""
                             }
                         }
                     }
@@ -500,11 +702,13 @@ class WakeWordEngine(
             } finally {
                 listeningActive = false
                 _isListeningForWakeWord.value = false
+                runCatching { activePipe?.close() }
+                activePipe = null
                 runCatching { recorder.stop() }
                 recorder.release()
             }
 
-            // CRITICAL: Fire detection callback ONLY AFTER AudioRecord is 100% stopped and released
+            // CRITICAL: Fire detection callback ONLY AFTER AudioRecord & streaming pipe are 100% released
             // so the active voice-command recorder never hits Android mic contention!
             detectedResult?.let { (score, trailingCommand) ->
                 onWakeWordDetected(score, trailingCommand)
