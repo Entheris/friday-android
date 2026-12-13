@@ -128,9 +128,7 @@ final class FridayViewModel: ObservableObject {
                 openAiApiKey: openAiKey,
                 localDelegate: self,
                 onStatus: { [weak self] cue in
-                    await MainActor.run {
-                        self?.statusLine = cue
-                    }
+                    await self?.setStatusLine(cue)
                 }
             )
 
@@ -153,6 +151,10 @@ final class FridayViewModel: ObservableObject {
                 self.voice.resumeWakeIfNeeded()
             }
         }
+    }
+
+    func setStatusLine(_ cue: String) {
+        statusLine = cue
     }
 
     func toggleMic() {
