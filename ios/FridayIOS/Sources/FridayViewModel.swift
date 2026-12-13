@@ -21,12 +21,15 @@ final class FridayViewModel: ObservableObject {
     @Published var isLoadingBriefing = false
     @Published var elevenLabsVoices: [ElevenLabsVoiceOption] = ElevenLabsVoiceOption.defaults
     @Published var voiceStatusMessage: String = ""
+    @Published var spotifyStatusMessage: String = ""
 
     let voice = VoiceAndWakeManager()
     let location = LocationWeatherManager()
 
     private let brain: FridayBrain
     private let integrations: FridayLiveIntegrations
+    private let spotifyConnect = SpotifyConnectClient()
+    private let spotifyAuth = SpotifyAuthSession()
     private let store = LocalPersistenceStore.shared
     private let vault = KeychainSecretVault.shared
     private let elevenLabs = ElevenLabsClient()
@@ -327,6 +330,58 @@ final class FridayViewModel: ObservableObject {
         }
     }
 
+    var isSpotifyConnected: Bool {
+        loadSpotifyTokens() != nil && hasSecret(.spotifyClientId)
+    }
+
+    var savedSpotifyClientId: String {
+        vault.get(.spotifyClientId) ?? ""
+    }
+
+    func connectSpotify(clientId: String) {
+        let cleanId = clientId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty else {
+            spotifyStatusMessage = "Paste your Spotify Developer Client ID first."
+            return
+        }
+        vault.set(cleanId, for: .spotifyClientId)
+        spotifyStatusMessage = "Opening Spotify sign-in…"
+        Task {
+            do {
+                let (code, verifier) = try await spotifyAuth.authorize(clientId: cleanId)
+                spotifyStatusMessage = "Completing Spotify PKCE link…"
+                let tokens = try await spotifyConnect.exchangeCode(code: code, clientId: cleanId, codeVerifier: verifier)
+                saveSpotifyTokens(tokens)
+                spotifyStatusMessage = "✓ Spotify connected — hands-free automatic playback enabled."
+                objectWillChange.send()
+            } catch {
+                spotifyStatusMessage = "Spotify link failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func disconnectSpotify() {
+        vault.delete(.spotifyTokensJson)
+        spotifyStatusMessage = "Spotify disconnected."
+        objectWillChange.send()
+    }
+
+    private func loadSpotifyTokens() -> SpotifyTokens? {
+        guard let raw = vault.get(.spotifyTokensJson),
+              let data = raw.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(SpotifyTokens.self, from: data)
+    }
+
+    private func saveSpotifyTokens(_ tokens: SpotifyTokens) {
+        guard let data = try? JSONEncoder().encode(tokens),
+              let str = String(data: data, encoding: .utf8) else {
+            return
+        }
+        vault.set(str, for: .spotifyTokensJson)
+    }
+
     func testOpenSpotify() {
         if let appUrl = URL(string: "spotify://") {
             openExternalURL(appUrl, fallback: URL(string: "https://open.spotify.com"))
@@ -454,5 +509,36 @@ extension FridayViewModel: FridayLocalToolDelegate {
         return await location.fetchCoarseLocation(reverseGeocodeFallback: { [integrations] lat, lon in
             await integrations.reverseGeocodeCity(latitude: lat, longitude: lon)
         })
+    }
+
+    func validSpotifyAccessToken() async -> String? {
+        guard let clientId = vault.get(.spotifyClientId), !clientId.isEmpty,
+              let tokens = loadSpotifyTokens() else {
+            return nil
+        }
+        if !tokens.isExpiredOrExpiringSoon {
+            return tokens.accessToken
+        }
+        guard !tokens.refreshToken.isEmpty else { return nil }
+        do {
+            let refreshed = try await spotifyConnect.refreshTokens(clientId: clientId, refreshToken: tokens.refreshToken)
+            saveSpotifyTokens(refreshed)
+            return refreshed.accessToken
+        } catch {
+            return nil
+        }
+    }
+
+    func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async {
+        // After Friday opens `spotify:track:<id>` to wake cold iPhone Spotify, retry Connect playback cleanly
+        Task { [weak self] in
+            guard let self else { return }
+            for delayNs in [1_400_000_000 as UInt64, 2_800_000_000 as UInt64] {
+                try? await Task.sleep(nanoseconds: delayNs)
+                guard let token = await self.validSpotifyAccessToken() else { return }
+                let outcome = await self.spotifyConnect.playTrackUri(track: track, accessToken: token)
+                if case .playingNow = outcome { return }
+            }
+        }
     }
 }

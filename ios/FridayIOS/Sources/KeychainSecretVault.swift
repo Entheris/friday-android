@@ -5,6 +5,8 @@ enum FridaySecretKey: String, CaseIterable {
     case geminiApiKey = "gemini_api_key"
     case openAiApiKey = "openai_api_key"
     case elevenLabsApiKey = "elevenlabs_api_key"
+    case spotifyClientId = "spotify_client_id"
+    case spotifyTokensJson = "spotify_tokens_json"
 }
 
 /// Hardware-backed iOS Keychain vault for user-supplied BYOK keys, with automatic

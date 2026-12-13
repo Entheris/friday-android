@@ -192,6 +192,16 @@
         </div>
 
         <div class="setting-group">
+          <h3>Spotify Automatic Playback (iOS)</h3>
+          <p id="spotifyStatusNote" class="hint-text">Link your free Spotify Developer Client ID once (Redirect URI: https://entheris.github.io/friday-android/) for true automatic track playback via Spotify Connect.</p>
+          <label>Spotify Client ID <input id="setSpotifyClientId" type="text" placeholder="Paste Spotify Client ID…" /></label>
+          <div class="btn-row">
+            <button id="connectSpotifyBtn" class="primary-btn">Connect Spotify</button>
+            <button id="disconnectSpotifyBtn" class="ghost-btn hidden">Disconnect</button>
+          </div>
+        </div>
+
+        <div class="setting-group">
           <h3>Notes &amp; Memory Vault</h3>
           <div id="notesVaultList" class="vault-list"></div>
           <div id="memoryVaultList" class="vault-list"></div>
@@ -199,7 +209,7 @@
 
         <div class="setting-group">
           <h3>Native iOS App &amp; Android</h3>
-          <p class="hint-text">Running FRIDAY iOS Web App v1.9.1-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
+          <p class="hint-text">Running FRIDAY iOS Web App v1.9.2-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
           <div class="btn-row">
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/releases/latest" target="_blank" rel="noopener">Download Native .ipa / .apk</a>
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/blob/main/docs/IOS_INSTALL.md" target="_blank" rel="noopener">iOS Sideload Guide</a>

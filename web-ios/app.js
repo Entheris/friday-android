@@ -37,6 +37,10 @@
         voiceEngine: "elevenlabs",
         elevenKey: "",
         elevenVoiceId: "Xb7hH8MSUJpSbSDYk0k2",
+        spotifyClientId: "",
+        spotifyAccessToken: "",
+        spotifyRefreshToken: "",
+        spotifyExpiresAt: 0,
       },
       activeSessionId: sid,
       sessions: [{ id: sid, title: "New Conversation", updatedAt: Date.now(), count: 0 }],
@@ -530,18 +534,188 @@
     }
   }
 
+  // ---------- Spotify PKCE True Autoplay (Official Web API) ----------
+  function spotifyRedirectUri() {
+    return window.location.origin + window.location.pathname;
+  }
+
+  function base64Url(buf) {
+    return btoa(String.fromCharCode(...new Uint8Array(buf)))
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+  }
+
+  async function startSpotifyPkceLogin() {
+    const clientId = (state.settings.spotifyClientId || "").trim();
+    const note = $("spotifyStatusNote");
+    if (!clientId) {
+      if (note) note.textContent = "Paste your Spotify Developer Client ID first.";
+      return;
+    }
+    const rand = new Uint8Array(48);
+    crypto.getRandomValues(rand);
+    const verifier = base64Url(rand);
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const challenge = base64Url(digest);
+    sessionStorage.setItem("friday_sp_verifier", verifier);
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: "code",
+      redirect_uri: spotifyRedirectUri(),
+      scope: "user-modify-playback-state user-read-playback-state",
+      code_challenge_method: "S256",
+      code_challenge: challenge,
+    });
+    window.location.href = `https://accounts.spotify.com/authorize?${params.toString()}`;
+  }
+
+  async function handleSpotifyCallbackIfPresent() {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code");
+    const verifier = sessionStorage.getItem("friday_sp_verifier");
+    const clientId = (state.settings.spotifyClientId || "").trim();
+    if (!code || !verifier || !clientId) return;
+    sessionStorage.removeItem("friday_sp_verifier");
+    window.history.replaceState({}, document.title, spotifyRedirectUri());
+    try {
+      const body = new URLSearchParams({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: spotifyRedirectUri(),
+        client_id: clientId,
+        code_verifier: verifier,
+      });
+      const r = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      });
+      if (!r.ok) return;
+      const j = await r.json();
+      state.settings.spotifyAccessToken = j.access_token || "";
+      if (j.refresh_token) state.settings.spotifyRefreshToken = j.refresh_token;
+      state.settings.spotifyExpiresAt = Date.now() + (j.expires_in || 3600) * 1000;
+      saveState();
+      syncSettingsUI();
+    } catch {}
+  }
+
+  async function getValidSpotifyToken() {
+    if (!state.settings.spotifyClientId || !state.settings.spotifyAccessToken) return null;
+    if (Date.now() < (state.settings.spotifyExpiresAt || 0) - 60000) {
+      return state.settings.spotifyAccessToken;
+    }
+    if (!state.settings.spotifyRefreshToken) return null;
+    try {
+      const body = new URLSearchParams({
+        grant_type: "refresh_token",
+        refresh_token: state.settings.spotifyRefreshToken,
+        client_id: state.settings.spotifyClientId.trim(),
+      });
+      const r = await fetch("https://accounts.spotify.com/api/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: body.toString(),
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      state.settings.spotifyAccessToken = j.access_token || "";
+      if (j.refresh_token) state.settings.spotifyRefreshToken = j.refresh_token;
+      state.settings.spotifyExpiresAt = Date.now() + (j.expires_in || 3600) * 1000;
+      saveState();
+      return state.settings.spotifyAccessToken;
+    } catch {
+      return null;
+    }
+  }
+
+  async function resolveAndPlaySpotifyWeb(query) {
+    const token = await getValidSpotifyToken();
+    if (!token) return null;
+    try {
+      const sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=1`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!sr.ok) return null;
+      const sj = await sr.json();
+      const item = sj.tracks && sj.tracks.items && sj.tracks.items[0];
+      if (!item || !item.id) return null;
+      const title = item.name || query;
+      const artist = (item.artists || []).map((a) => a.name).join(", ");
+      const trackUrl = `https://open.spotify.com/track/${item.id}`;
+
+      const pr = await fetch("https://api.spotify.com/v1/me/player/play", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uris: [`spotify:track:${item.id}`] }),
+      });
+      if (pr.ok) {
+        return {
+          text: `Now playing "${title}"${artist ? ` by ${artist}` : ""} on Spotify.`,
+          source: "Spotify",
+          actionUrl: trackUrl,
+          actionLabel: `View "${title}" in Spotify`,
+          skipAutoSpeak: true,
+        };
+      }
+      const errText = (await pr.text()).toUpperCase();
+      if (pr.status === 403 && errText.includes("PREMIUM")) {
+        return {
+          text: `Found "${title}"${artist ? ` by ${artist}` : ""} on Spotify (Spotify Premium is required by Spotify for automatic play control).`,
+          source: "Spotify",
+          actionUrl: trackUrl,
+          actionLabel: `Open "${title}" in Spotify`,
+          skipAutoSpeak: true,
+        };
+      }
+      return {
+        text: `Found "${title}"${artist ? ` by ${artist}` : ""}. Tap below to wake Spotify on your iPhone (or play once on Spotify first so Connect is active).`,
+        source: "Spotify",
+        actionUrl: trackUrl,
+        actionLabel: `Play "${title}" in Spotify`,
+        skipAutoSpeak: true,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   // ---------- Tool Executor ----------
   async function executeTool(name, args) {
     switch (name) {
       case "play_music": {
         const q = (args.query || "").trim();
+        const appHint = (args.app || "").toLowerCase();
         if (!q) return { text: "Tell me which song or artist you want to play.", source: "Spotify" };
+
+        if (appHint.includes("apple")) {
+          try {
+            const ir = await fetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=1`);
+            if (ir.ok) {
+              const ij = await ir.json();
+              const hit = ij.results && ij.results[0];
+              if (hit && hit.trackViewUrl) {
+                return {
+                  text: `Found "${hit.trackName}" by ${hit.artistName} on Apple Music.`,
+                  source: "Apple Music",
+                  actionUrl: hit.trackViewUrl,
+                  actionLabel: `Open "${hit.trackName}" in Apple Music`,
+                  skipAutoSpeak: true,
+                };
+              }
+            }
+          } catch {}
+        }
+
+        const connectedRes = await resolveAndPlaySpotifyWeb(q);
+        if (connectedRes) return connectedRes;
+
         const enc = encodeURIComponent(q);
-        const appUrl = `https://open.spotify.com/search/${enc}`;
         return {
-          text: `Ready to play "${q}" on Spotify.`,
+          text: `Ready to open "${q}" in Spotify. Connect your Spotify Client ID in Control Center for true hands-free automatic play on iOS.`,
           source: "Spotify",
-          actionUrl: appUrl,
+          actionUrl: `https://open.spotify.com/search/${enc}`,
           actionLabel: `Open "${q}" in Spotify`,
           skipAutoSpeak: true,
         };
@@ -1529,6 +1703,12 @@
     $("setWakeWord").checked = !!state.settings.wakeWord;
     $("setVoiceEngine").value = state.settings.voiceEngine;
     $("setElevenKey").value = state.settings.elevenKey;
+    $("setSpotifyClientId").value = state.settings.spotifyClientId || "";
+    const spConnected = !!(state.settings.spotifyClientId && state.settings.spotifyAccessToken);
+    $("disconnectSpotifyBtn").classList.toggle("hidden", !spConnected);
+    $("spotifyStatusNote").textContent = spConnected
+      ? "✓ Spotify Connect active — FRIDAY auto-plays songs directly on your active Spotify device."
+      : `Link your free Spotify Developer Client ID once (Redirect URI: ${spotifyRedirectUri()}) for true automatic track playback on iOS.`;
     populateVoiceSelect();
 
     $("geminiFields").classList.toggle("hidden", state.settings.provider !== "gemini");
@@ -1571,6 +1751,19 @@
     $("setVoiceEngine").onchange = (e) => update("voiceEngine", e.target.value);
     $("setElevenKey").onchange = (e) => update("elevenKey", e.target.value.trim());
     $("setElevenVoice").onchange = (e) => update("elevenVoiceId", e.target.value);
+    $("setSpotifyClientId").onchange = (e) => update("spotifyClientId", e.target.value.trim());
+    $("connectSpotifyBtn").onclick = () => {
+      state.settings.spotifyClientId = $("setSpotifyClientId").value.trim();
+      saveState();
+      startSpotifyPkceLogin();
+    };
+    $("disconnectSpotifyBtn").onclick = () => {
+      state.settings.spotifyAccessToken = "";
+      state.settings.spotifyRefreshToken = "";
+      state.settings.spotifyExpiresAt = 0;
+      saveState();
+      syncSettingsUI();
+    };
 
     $("loadVoicesBtn").onclick = async () => {
       const key = state.settings.elevenKey.trim();
@@ -1625,6 +1818,7 @@
     };
 
     syncSettingsUI();
+    handleSpotifyCallbackIfPresent();
     bindSettingsEvents();
     renderQuickChips();
     renderConversation();

@@ -17,10 +17,14 @@ public protocol FridayLocalToolDelegate: Sendable {
     func listNotes() async -> String
     func deviceStatusSummary() async -> String
     func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)?
+    func validSpotifyAccessToken() async -> String?
+    func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async
 }
 
 public extension FridayLocalToolDelegate {
     func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)? { nil }
+    func validSpotifyAccessToken() async -> String? { nil }
+    func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async {}
 }
 
 /// Core cross-platform Swift reasoning orchestrator mirroring FRIDAY Android:
@@ -29,6 +33,7 @@ public extension FridayLocalToolDelegate {
 /// - OpenAI-compatible BYOK engine + Offline Local Mode
 public actor FridayBrain {
     private let integrations: FridayLiveIntegrations
+    private let spotifyConnect = SpotifyConnectClient()
     private let parser = LocalIntentParser()
     private let session: URLSession
 
@@ -394,20 +399,74 @@ public actor FridayBrain {
         switch name {
         case FridayToolName.playMusic:
             let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let appHint = (arguments["app"] ?? "").lowercased()
             guard !query.isEmpty else { return ("Tell me what song or artist you want to play.", FridayActionEffect()) }
+
+            // Explicit Apple Music lookup via official iTunes Search API
+            if appHint.contains("apple") {
+                if let am = await integrations.resolveAppleMusicTrack(query: query) {
+                    let byPart = am.artist.isEmpty ? "" : " by \(am.artist)"
+                    return (
+                        "Opening \"\(am.title)\"\(byPart) in Apple Music.",
+                        FridayActionEffect(openURL: am.url, fallbackURL: am.url, skipAutoSpeak: true)
+                    )
+                }
+            }
+
+            // Path A: Official Spotify PKCE Connect — TRUE hands-free automatic playback on iOS!
+            if let token = await localDelegate.validSpotifyAccessToken() {
+                if let found = try? await spotifyConnect.searchTrack(query: query, accessToken: token) {
+                    let byPart = found.artist.isEmpty ? "" : " by \(found.artist)"
+                    let outcome = await spotifyConnect.playTrackUri(track: found, accessToken: token)
+                    switch outcome {
+                    case .playingNow(_, let device):
+                        let devTag = device.map { " on \($0)" } ?? ""
+                        return ("Now playing \"\(found.title)\"\(byPart) on Spotify\(devTag).", FridayActionEffect(skipAutoSpeak: true))
+                    case .needsDeviceWake:
+                        await localDelegate.wakeSpotifyAndPlay(track: found)
+                        return (
+                            "Waking Spotify and starting \"\(found.title)\"\(byPart).",
+                            FridayActionEffect(
+                                openURL: URL(string: "spotify:track:\(found.trackId)"),
+                                fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
+                                skipAutoSpeak: true
+                            )
+                        )
+                    case .premiumRequired:
+                        return (
+                            "Opened \"\(found.title)\"\(byPart) in Spotify (Spotify Premium is required by Spotify for automatic play control on iOS).",
+                            FridayActionEffect(
+                                openURL: URL(string: "spotify:track:\(found.trackId)"),
+                                fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
+                                skipAutoSpeak: true
+                            )
+                        )
+                    case .authExpired, .trackNotFound, .failed:
+                        return (
+                            "Opened \"\(found.title)\"\(byPart) in Spotify.",
+                            FridayActionEffect(
+                                openURL: URL(string: "spotify:track:\(found.trackId)"),
+                                fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
+                                skipAutoSpeak: true
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Path B: Zero-setup exact 22-char track resolution (Top 400 + DDG + 25k Kworb catalog)
             if let resolved = await integrations.resolveSpotifyTrack(query: query) {
-                // iOS Spotify uses `spotify:track:<id>` (WITHOUT Android's `:play` suffix) + Universal Link fallback
                 let appUrl = URL(string: "spotify:track:\(resolved.trackId)")
                 let webUrl = URL(string: "https://open.spotify.com/track/\(resolved.trackId)")
                 let byPart = resolved.artist.isEmpty ? "" : " by \(resolved.artist)"
                 return (
-                    "Opening \"\(resolved.title)\"\(byPart) in Spotify.",
+                    "Opened \"\(resolved.title)\"\(byPart) in Spotify. Connect Spotify in Control Center for true automatic play on iOS.",
                     FridayActionEffect(openURL: appUrl, fallbackURL: webUrl, skipAutoSpeak: true)
                 )
             }
             let enc = query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? query
             return (
-                "Opening Spotify search for \"\(query)\".",
+                "Opening Spotify search for \"\(query)\". Connect Spotify in Control Center to match & auto-play every song.",
                 FridayActionEffect(openURL: URL(string: "spotify:search:\(enc)"), fallbackURL: URL(string: "https://open.spotify.com/search/\(enc)"), skipAutoSpeak: true)
             )
 

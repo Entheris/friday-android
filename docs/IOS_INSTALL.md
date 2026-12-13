@@ -70,7 +70,13 @@ Unlike Android, iOS does **not** have a single "Allow access to all apps" toggle
 
 1. **Microphone & Speech Recognition:** Approve the iOS popup the first time you tap the Living Neural Core (or tap **Control Center → Open iPhone Settings → FRIDAY**).
 2. **Opening Other Apps (Spotify, Discord, Instagram, YouTube, Maps, etc.):** FRIDAY registers 30+ app URL schemes in `Info.plist`. The first time you say `"Play Multo on Spotify"` or `"Open Discord"` (or tap **Control Center → Test Spotify Handoff**), iOS pops up `"FRIDAY" wants to open "Spotify"` — tap **Open** once and iOS remembers it.
-3. **Anything Else via Apple Shortcuts ("Do Anything on iPhone"):** Apple's sandbox prevents any third-party app from directly toggling iOS alarms, flashlight, Wi-Fi, or background playback controls — so FRIDAY supports **`Run shortcut <Shortcut Name>`** (`shortcuts://run-shortcut?name=...`). Create any shortcut in Apple's built-in **Shortcuts** app (for example, auto-playing a Spotify playlist or toggling Focus Mode) and FRIDAY can trigger it by voice or chat.
+3. **True Hands-Free Automatic Spotify Playback on iPhone (Spotify Connect PKCE):**
+   - Apple & Spotify block raw iOS URL links (`spotify:track:...`) from automatically pressing Play without an extra tap.
+   - To enable **true automatic Spotify playback** on iOS (requires Spotify Premium):
+     1. Create a free app at [developer.spotify.com/dashboard](https://developer.spotify.com/dashboard) and add Redirect URI **`friday://spotify-callback`** (for the native `.ipa`) and/or **`https://entheris.github.io/friday-android/`** (for the Safari Web App).
+     2. Copy only the **Client ID** (no Client Secret needed — FRIDAY uses PKCE) into **Control Center → Spotify Automatic Playback (iOS)** and tap **Connect Spotify Account**.
+     3. Now `"Play Mr Loverman on Spotify"` searches Spotify's full catalog and automatically starts playback via Spotify Connect!
+4. **Anything Else via Apple Shortcuts ("Do Anything on iPhone"):** Apple's sandbox prevents any third-party app from directly toggling iOS alarms, flashlight, Wi-Fi, or background playback controls — so FRIDAY supports **`Run shortcut <Shortcut Name>`** (`shortcuts://run-shortcut?name=...`). Create any shortcut in Apple's built-in **Shortcuts** app (for example, auto-playing a Spotify playlist or toggling Focus Mode) and FRIDAY can trigger it by voice or chat.
 
 ## Privacy Note
 Zero API keys are embedded in any Android APK, iOS IPA, or Web App bundle. Paste your own Gemini, OpenAI-compatible, or ElevenLabs keys inside **Control Center / Settings** — they stay strictly on your device.

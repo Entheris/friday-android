@@ -139,4 +139,26 @@ final class FridayCoreTests: XCTestCase {
         let greeting = await brain.buildGreeting(settings: decoded, weather: detectedWeather, openNotesCount: 0)
         XCTAssertTrue(greeting.contains("Makati is 30° and partly cloudy."))
     }
+
+    func testSpotifyPkceAndFuzzyTotalsTrackMatching() {
+        // RFC 7636 PKCE S256 test vector
+        let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+        XCTAssertEqual(SpotifyConnectClient.codeChallenge(for: verifier), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
+
+        let authUrl = SpotifyConnectClient.buildAuthorizeURL(clientId: "test_client_id", codeVerifier: verifier)
+        XCTAssertTrue(authUrl?.absoluteString.contains("code_challenge_method=S256") == true)
+        XCTAssertTrue(authUrl?.absoluteString.contains("user-modify-playback-state") == true)
+
+        let totalsHtml = """
+        <tr><td class="text"><div><a href="../artist/1.html">Ricky Montgomery</a> - <a href="../track/2IVsRhKrx8hlQBOWy4qebo.html">Mr Loverman</a></div></td></tr>
+        <tr><td class="text"><div><a href="../artist/2.html">Cup of Joe</a> - <a href="../track/5tlb0AxuzsMWL2GtEppXGX.html">Multo</a></div></td></tr>
+        """
+        let catalog = FridayLiveIntegrations.parseKworbTotalsHtml(totalsHtml)
+        XCTAssertEqual(catalog.count, 2)
+
+        // Collapsed-space fuzzy match: "Mr lover man" must resolve to "Mr Loverman" (exact 22-char track ID)
+        let match = FridayLiveIntegrations.bestChartMatch(query: "Mr lover man", rows: catalog, minScore: 70)
+        XCTAssertEqual(match?.trackId, "2IVsRhKrx8hlQBOWy4qebo")
+        XCTAssertEqual(match?.artist, "Ricky Montgomery")
+    }
 }

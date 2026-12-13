@@ -29,6 +29,7 @@ public actor FridayLiveIntegrations {
     private let session: URLSession
     private var spotifyTrackCache: [String: SpotifyTrackResolved] = [:]
     private var dailyChartsCache: [String: (Date, [(title: String, artist: String, trackId: String, streams: String)])] = [:]
+    private var totalsCatalogCache: (Date, [(title: String, artist: String, trackId: String, streams: String)])?
 
     public init(session: URLSession? = nil) {
         if let session {
@@ -348,25 +349,108 @@ public actor FridayLiveIntegrations {
         let normKey = Self.normalizeTrackText(cleaned)
         if let hit = spotifyTrackCache[normKey] { return hit }
 
+        // L1: Pre-warmed PH + Global Daily Top 400 (<2ms when warm)
         async let phRows = loadKworbDaily(code: "ph")
         async let glRows = loadKworbDaily(code: "global")
         let combined = await phRows + glRows
-        if let match = Self.bestChartMatch(query: cleaned, rows: combined) {
+        if let match = Self.bestChartMatch(query: cleaned, rows: combined, minScore: 85) {
             spotifyTrackCache[normKey] = match
             return match
         }
 
-        // Fast single-hop DuckDuckGo Lite lookup for deep cuts (no slow blocking oEmbed!)
+        // L2: Fast DuckDuckGo Lite with Safari UA + percent-unescaping
         if let encoded = "site:open.spotify.com/track \(cleaned)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           let url = URL(string: "https://lite.duckduckgo.com/lite/?q=\(encoded)"),
-           let (data, _) = try? await session.data(from: url),
-           let html = String(data: data, encoding: .utf8),
-           let trackId = Self.firstRegexCapture(in: html, pattern: #"open\.spotify\.com(?:/intl-[a-z]{2})?/track/([A-Za-z0-9]{22})"#) {
-            let hit = SpotifyTrackResolved(trackId: trackId, title: cleaned, artist: "", source: "spotify-fast")
+           let url = URL(string: "https://lite.duckduckgo.com/lite/?q=\(encoded)") {
+            var req = URLRequest(url: url)
+            req.timeoutInterval = 3.5
+            req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1", forHTTPHeaderField: "User-Agent")
+            if let (data, _) = try? await session.data(for: req),
+               let rawHtml = String(data: data, encoding: .utf8) {
+                let decodedHtml = rawHtml.removingPercentEncoding ?? rawHtml
+                if let trackId = Self.firstRegexCapture(in: decodedHtml, pattern: #"open\.spotify\.com(?:/intl-[a-z]{2})?/track/([A-Za-z0-9]{22})"#) {
+                    let hit = SpotifyTrackResolved(trackId: trackId, title: cleaned, artist: "", source: "spotify-fast")
+                    spotifyTrackCache[normKey] = hit
+                    return hit
+                }
+            }
+        }
+
+        // L3: Kworb PH + Global historical totals catalog (25,000+ songs — covers Mr. Loverman, classics, OPM, indie!)
+        let totals = await loadKworbTotalsCatalog()
+        if let hit = Self.bestChartMatch(query: cleaned, rows: totals, minScore: 70) {
             spotifyTrackCache[normKey] = hit
             return hit
         }
+
+        // Relaxed L1 fallback if score >= 65
+        if let relaxed = Self.bestChartMatch(query: cleaned, rows: combined, minScore: 65) {
+            spotifyTrackCache[normKey] = relaxed
+            return relaxed
+        }
         return nil
+    }
+
+    public func resolveAppleMusicTrack(query: String) async -> (title: String, artist: String, url: URL)? {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              let url = URL(string: "https://itunes.apple.com/search?term=\(encoded)&media=music&entity=song&limit=1"),
+              let (data, _) = try? await session.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [[String: Any]],
+              let first = results.first,
+              let viewStr = first["trackViewUrl"] as? String,
+              let trackURL = URL(string: viewStr) else {
+            return nil
+        }
+        let title = first["trackName"] as? String ?? query
+        let artist = first["artistName"] as? String ?? ""
+        return (title, artist, trackURL)
+    }
+
+    private func loadKworbTotalsCatalog() async -> [(title: String, artist: String, trackId: String, streams: String)] {
+        if let cached = totalsCatalogCache, Date().timeIntervalSince(cached.0) < 21_600 {
+            return cached.1
+        }
+        async let phCat = fetchKworbTotals(code: "ph")
+        async let glCat = fetchKworbTotals(code: "global")
+        let merged = await phCat + glCat
+        if !merged.isEmpty {
+            totalsCatalogCache = (Date(), merged)
+        }
+        return merged
+    }
+
+    private func fetchKworbTotals(code: String) async -> [(title: String, artist: String, trackId: String, streams: String)] {
+        guard let url = URL(string: "https://kworb.net/spotify/country/\(code)_daily_totals.html") else { return [] }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 6
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await session.data(for: req),
+              let html = String(data: data, encoding: .utf8) else {
+            return []
+        }
+        return Self.parseKworbTotalsHtml(html)
+    }
+
+    public static func parseKworbTotalsHtml(_ html: String) -> [(title: String, artist: String, trackId: String, streams: String)] {
+        guard let divRegex = try? NSRegularExpression(pattern: #"(?is)<div>(.*?)</div>"#),
+              let trackRegex = try? NSRegularExpression(pattern: #"(?is)href=["'][^"']*track/([A-Za-z0-9]{22})\.html["'][^>]*>(.*?)</a>"#),
+              let artistRegex = try? NSRegularExpression(pattern: #"(?is)href=["'][^"']*artist/[^"']*["'][^>]*>(.*?)</a>"#) else {
+            return []
+        }
+        var out: [(String, String, String, String)] = []
+        let nsHtml = html as NSString
+        for m in divRegex.matches(in: html, range: NSRange(location: 0, length: nsHtml.length)) {
+            let cell = nsHtml.substring(with: m.range(at: 1))
+            let nsCell = cell as NSString
+            guard let tm = trackRegex.firstMatch(in: cell, range: NSRange(location: 0, length: nsCell.length)) else { continue }
+            let trackId = nsCell.substring(with: tm.range(at: 1))
+            let title = stripHtml(nsCell.substring(with: tm.range(at: 2)))
+            guard !title.isEmpty else { continue }
+            let artist = artistRegex.firstMatch(in: cell, range: NSRange(location: 0, length: nsCell.length))
+                .map { stripHtml(nsCell.substring(with: $0.range(at: 1))) } ?? ""
+            out.append((title, artist, trackId, ""))
+        }
+        return out
     }
 
     private func loadKworbDaily(code: String) async -> [(title: String, artist: String, trackId: String, streams: String)] {
@@ -416,24 +500,58 @@ public actor FridayLiveIntegrations {
         return out
     }
 
-    private static func bestChartMatch(query: String, rows: [(title: String, artist: String, trackId: String, streams: String)]) -> SpotifyTrackResolved? {
+    public static func bestChartMatch(
+        query: String,
+        rows: [(title: String, artist: String, trackId: String, streams: String)],
+        minScore: Int = 85
+    ) -> SpotifyTrackResolved? {
         let qNorm = normalizeTrackText(query)
+        let qCollapsed = qNorm.replacingOccurrences(of: " ", with: "")
         guard !qNorm.isEmpty else { return nil }
+
+        let byParts = qNorm.components(separatedBy: " by ")
+        let hasExplicitBy = byParts.count == 2 && !byParts[0].isEmpty && !byParts[1].isEmpty
+        let qTitle = hasExplicitBy ? byParts[0] : qNorm
+        let qTitleCollapsed = qTitle.replacingOccurrences(of: " ", with: "")
+        let qArtist = hasExplicitBy ? byParts[1] : ""
+        let fullTokens = qNorm.split(separator: " ").map(String.init).filter { $0.count >= 2 }
+
         var best: (SpotifyTrackResolved, Int)?
         for r in rows {
             let tNorm = normalizeTrackText(r.title)
+            let tBase = normalizeTrackText(r.title.components(separatedBy: "(").first?.components(separatedBy: " - ").first ?? r.title)
+            let tCollapsed = tNorm.replacingOccurrences(of: " ", with: "")
+            let tBaseCollapsed = tBase.replacingOccurrences(of: " ", with: "")
             let aNorm = normalizeTrackText(r.artist)
             var score = 0
-            if tNorm == qNorm { score += 110 }
-            else if tNorm.hasPrefix(qNorm + " ") { score += 85 }
-            else if qNorm.contains(" by ") {
-                let parts = qNorm.components(separatedBy: " by ")
-                if parts.count == 2 && tNorm.contains(parts[0]) && aNorm.contains(parts[1]) { score += 130 }
-            } else if "\(tNorm) \(aNorm)".contains(qNorm) && qNorm.count >= 4 {
-                score += 70
+
+            if tNorm == qTitle || tBase == qTitle || tCollapsed == qTitleCollapsed || tBaseCollapsed == qTitleCollapsed {
+                score += 115
+            } else if tNorm.hasPrefix(qTitle + " ") || tBase.hasPrefix(qTitle + " ") {
+                score += 88
+            } else if tCollapsed.contains(qTitleCollapsed) && qTitleCollapsed.count >= 5 {
+                score += 78
             }
-            if score >= 85 && score > (best?.1 ?? 0) {
-                best = (SpotifyTrackResolved(trackId: r.trackId, title: r.title, artist: r.artist, source: "spotify-daily"), score)
+
+            if hasExplicitBy {
+                if aNorm == qArtist || aNorm.contains(qArtist) || qArtist.contains(aNorm) {
+                    score += 90
+                } else {
+                    score -= 40
+                }
+            } else if score == 0 {
+                let combined = "\(tNorm) \(aNorm)"
+                if aNorm == qNorm {
+                    score += 95
+                } else if fullTokens.count >= 2 && fullTokens.allSatisfy({ combined.contains($0) }) {
+                    score += 110
+                } else if combined.replacingOccurrences(of: " ", with: "").contains(qCollapsed) && qCollapsed.count >= 5 {
+                    score += 75
+                }
+            }
+
+            if score >= minScore && score > (best?.1 ?? 0) {
+                best = (SpotifyTrackResolved(trackId: r.trackId, title: r.title, artist: r.artist, source: "spotify-catalog"), score)
             }
         }
         return best?.0

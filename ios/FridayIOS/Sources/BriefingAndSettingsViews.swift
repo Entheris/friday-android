@@ -107,6 +107,7 @@ struct ControlCenterSheetView: View {
     @State private var geminiKeyInput = ""
     @State private var openAiKeyInput = ""
     @State private var elevenKeyInput = ""
+    @State private var spotifyClientIdInput = ""
     @State private var saveFeedback = ""
 
     private func flushPendingKeys() {
@@ -288,6 +289,51 @@ struct ControlCenterSheetView: View {
                     }
                 }
 
+                Section("Spotify Automatic Playback (iOS)") {
+                    HStack {
+                        Text("Spotify Connect")
+                        Spacer()
+                        Text(vm.isSpotifyConnected ? "✓ Autoplay Active" : "Not linked")
+                            .font(.caption.bold())
+                            .foregroundColor(vm.isSpotifyConnected ? .green : .secondary)
+                    }
+                    Text("Apple & Spotify block URL links from pressing Play automatically on iOS. Link your free Spotify Developer Client ID once (Redirect URI: friday://spotify-callback) so FRIDAY searches Spotify's full catalog and auto-plays tracks directly.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    TextField(
+                        vm.savedSpotifyClientId.isEmpty ? "Paste Spotify Client ID" : "Client ID saved (paste to replace)",
+                        text: $spotifyClientIdInput
+                    )
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+
+                    if vm.isSpotifyConnected {
+                        Button("Reconnect Spotify Account") {
+                            let cid = spotifyClientIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? vm.savedSpotifyClientId
+                                : spotifyClientIdInput
+                            vm.connectSpotify(clientId: cid)
+                        }
+                        Button("Disconnect Spotify", role: .destructive) {
+                            vm.disconnectSpotify()
+                        }
+                    } else {
+                        Button("Connect Spotify Account (True Autoplay)") {
+                            let cid = spotifyClientIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                ? vm.savedSpotifyClientId
+                                : spotifyClientIdInput
+                            vm.connectSpotify(clientId: cid)
+                        }
+                        .disabled(spotifyClientIdInput.trimmingCharacters(in: .whitespaces).isEmpty && vm.savedSpotifyClientId.isEmpty)
+                    }
+
+                    if !vm.spotifyStatusMessage.isEmpty {
+                        Text(vm.spotifyStatusMessage)
+                            .font(.caption)
+                            .foregroundColor(vm.spotifyStatusMessage.contains("failed") ? .red : .cyan)
+                    }
+                }
+
                 Section("iPhone Permissions, Spotify & Apple Shortcuts") {
                     Text("iOS grants app access automatically via a one-time \"Open\" popup when FRIDAY launches Spotify, Discord, YouTube, Instagram, Maps, etc. For any extra iPhone automation, say \"Run shortcut <Name>\".")
                         .font(.caption)
@@ -356,7 +402,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.9.1-alpha.1")
+                    LabeledContent("Version", value: "1.9.2-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

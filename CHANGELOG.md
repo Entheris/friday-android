@@ -2,6 +2,14 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.2-alpha.1] — iOS Spotify True Autoplay (Official PKCE Spotify Connect) & 25,000-Track Fuzzy Resolver
+- **Official Spotify PKCE Autoplay on iOS (`SpotifyConnectClient.swift`, `SpotifyAuthSession.swift`, `FridayBrain.swift`, `FridayViewModel.swift`, `BriefingAndSettingsViews.swift`, `web-ios/app.js`):**
+  - Because Apple & Spotify block raw iOS URL schemes from pressing Play automatically without a tap, added official **Spotify Web API PKCE** (`ASWebAuthenticationSession` on Native iOS using `friday://spotify-callback`, plus Web Crypto PKCE on Safari PWA) with zero Client Secret required.
+  - Once linked in **Control Center → Spotify Automatic Playback (iOS)**, FRIDAY searches Spotify's entire 100M+ catalog via `/v1/search` and calls **`PUT /v1/me/player/play`** to start playing tracks automatically hands-free (with automatic wake-and-retry if Spotify on iPhone was asleep).
+- **Fixed Zero-Setup Song Matching Falling Back to Spotify Search (`LiveIntegrations.swift`):**
+  - Added collapsed-space fuzzy track matching (so `"Mr lover man"` cleanly matches `"Mr Loverman"` / `"Mr. Loverman"`), Kworb PH + Global 25,000-track historical totals catalog fallback, fixed Safari User-Agent + URL-unescape for DDG Lite, and official iTunes Search exact track resolution for `"Play <song> on Apple Music"`.
+  - Expanded `FridayCoreTests` to `9` Swift unit tests (including RFC 7636 PKCE SHA-256 verification and fuzzy collapsed-space track matching).
+
 ## [1.9.1-alpha.1] — New Cyber Pink HUD Variant (Android, Native iOS & iOS Safari Web App)
 - **Added `Cyber Pink` (Velvet Plum & Neon Rose) HUD Theme across all platforms:**
   - OLED midnight plum-obsidian backdrop (`#0A040A`–`#1A0A1E`), luminous neon rose primary (`#F472B6`), electric orchid secondary (`#E879F9`), sakura pearl highlights (`#FCE7F3`), frosted rose-glass cards, and matching Living Neural Core plasma filaments across Android (`ThemePreset.CYBER_PINK`), Native SwiftUI iOS (`FridayThemePreset.cyberPink`), and iPhone Safari Web App (`cyberPink`).
