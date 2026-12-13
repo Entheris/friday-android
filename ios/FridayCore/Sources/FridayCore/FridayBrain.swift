@@ -466,7 +466,17 @@ public actor FridayBrain {
                                 skipAutoSpeak: true
                             )
                         )
-                    case .trackNotFound, .failed(let reason):
+                    case .trackNotFound:
+                        await localDelegate.reportSpotifyDiagnostic("Spotify play fallback: track unavailable")
+                        return (
+                            "Opened \"\(found.title)\"\(byPart) in Spotify.",
+                            FridayActionEffect(
+                                openURL: URL(string: "spotify:track:\(found.trackId)"),
+                                fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
+                                skipAutoSpeak: true
+                            )
+                        )
+                    case .failed(let reason):
                         await localDelegate.reportSpotifyDiagnostic("Spotify play fallback: \(reason)")
                         return (
                             "Opened \"\(found.title)\"\(byPart) in Spotify (\(reason)).",

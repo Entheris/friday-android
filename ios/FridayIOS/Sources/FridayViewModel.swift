@@ -598,7 +598,10 @@ extension FridayViewModel: FridayLocalToolDelegate {
                     return
                 case .needsDeviceWake:
                     continue
-                case .trackNotFound, .failed(let reason):
+                case .trackNotFound:
+                    self.spotifyStatusMessage = "Spotify autoplay retry failed: track unavailable."
+                    return
+                case .failed(let reason):
                     self.spotifyStatusMessage = "Spotify autoplay retry failed: \(reason)"
                     return
                 }
