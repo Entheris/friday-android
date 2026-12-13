@@ -90,6 +90,7 @@ final class FridayViewModel: ObservableObject {
     }
 
     private func bootstrap() async {
+        voice.setSpeechLocale(settings.speechLocale)
         if settings.useDeviceLocationForWeather {
             location.requestPermissionIfNeeded()
         }
@@ -97,6 +98,8 @@ final class FridayViewModel: ObservableObject {
         async let warmCharts: Void = integrations.warmSpotifyCharts()
         async let weatherFetch: WeatherSummary? = fetchWeatherAuto()
         let (_, w) = await (warmCharts, weatherFetch)
+        let vocab = await integrations.cachedMusicVocabulary(limit: 140)
+        voice.updateContextualVocabulary(vocab)
         await applyWeatherUpdate(w)
         if settings.wakeWordEnabled {
             voice.setWakeWordEnabled(true)
@@ -270,7 +273,11 @@ final class FridayViewModel: ObservableObject {
         let oldWake = settings.wakeWordEnabled
         let oldLoc = settings.useDeviceLocationForWeather
         let oldCity = settings.defaultCity
+        let oldLocale = settings.speechLocale
         mutate(&settings)
+        if settings.speechLocale != oldLocale {
+            voice.setSpeechLocale(settings.speechLocale)
+        }
         if settings.wakeWordEnabled != oldWake {
             voice.setWakeWordEnabled(settings.wakeWordEnabled)
         }

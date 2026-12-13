@@ -17,7 +17,9 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
     var onWakeTriggered: ((String) -> Void)?
     var onSpeakingFinished: (() -> Void)?
 
-    private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    private var speechLocaleIdentifier: String = "en-PH"
+    private var speechRecognizer: SFSpeechRecognizer? = VoiceAndWakeManager.makeRecognizer(for: "en-PH")
+    private var dynamicContextualTerms: [String] = []
     private let audioEngine = AVAudioEngine()
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
@@ -38,6 +40,39 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         case idle
         case wakeStandby
         case activeCommand
+    }
+
+    private static let baseContextualStrings: [String] = [
+        "FRIDAY", "Hey FRIDAY", "Spotify", "Apple Music", "YouTube Music",
+        "Valorant", "VCT", "PRX", "Paper Rex", "LOUD", "ENVY", "Fnatic", "Sentinels",
+        "Bacolod", "Bacolod City", "Negros", "Philippines", "Manila", "Cebu",
+        "Isa Lang", "Arthur Nery", "Pagsamo", "Higa", "Binhi", "Multo", "Cup of Joe",
+        "Tingin", "Dionela", "Marilag", "Sining", "TJ Monterde", "Palagi", "Maki", "Dilaw",
+        "BINI", "Pantropiko", "Salamin", "Hev Abi", "Zack Tabudlo", "Ben&Ben", "SB19",
+        "Earl Agustin", "Tibok", "Rob Deniel", "Adie", "Moira", "Sunkissed Lola", "Pasilyo",
+        "Lola Amour", "Raining in Manila", "December Avenue", "Eraserheads", "Parokya ni Edgar",
+        "Ricky Montgomery", "Mr Loverman", "NIKI", "Bruno Mars", "Lady Gaga", "SZA",
+    ]
+
+    private static func makeRecognizer(for localeId: String) -> SFSpeechRecognizer? {
+        let trimmed = localeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty && trimmed != "auto" {
+            if let r = SFSpeechRecognizer(locale: Locale(identifier: trimmed)) {
+                return r
+            }
+        }
+        return SFSpeechRecognizer(locale: Locale.current)
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-PH"))
+            ?? SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
+    }
+
+    func setSpeechLocale(_ localeId: String) {
+        speechLocaleIdentifier = localeId
+        speechRecognizer = Self.makeRecognizer(for: localeId)
+    }
+
+    func updateContextualVocabulary(_ terms: [String]) {
+        dynamicContextualTerms = terms
     }
 
     override init() {
@@ -129,7 +164,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             guard !Task.isCancelled else { return }
             self?.finishActiveCommand()
         }
-        resetSilenceTimer(delayNs: 4_500_000_000)
+        resetSilenceTimer(delayNs: 5_500_000_000)
     }
 
     func stopListening() {
@@ -301,7 +336,14 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         do {
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
+            request.taskHint = (targetMode == .wakeStandby) ? .confirmation : .dictation
+            if targetMode == .activeCommand {
+                var merged = Self.baseContextualStrings
+                merged.append(contentsOf: dynamicContextualTerms)
+                request.contextualStrings = Array(merged.prefix(240))
+            }
             if recognizer.supportsOnDeviceRecognition {
+                // Keep wake standby battery-friendly on-device; let active commands use Apple's richer cloud vocabulary for OPM/names!
                 request.requiresOnDeviceRecognition = (targetMode == .wakeStandby)
             }
             self.recognitionRequest = request
@@ -332,8 +374,8 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     if let result {
-                        let text = result.bestTranscription.formattedString
-                        self.handleTranscriptUpdate(text: text, isFinal: result.isFinal)
+                        let best = self.pickBestTranscription(from: result)
+                        self.handleTranscriptUpdate(text: best, isFinal: result.isFinal)
                     }
                     if error != nil {
                         if self.mode == .activeCommand {
@@ -349,6 +391,29 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             permissionBanner = "Mic capture failed: \(error.localizedDescription)"
             stopAudioCapture()
         }
+    }
+
+    private func pickBestTranscription(from result: SFSpeechRecognitionResult) -> String {
+        let primary = result.bestTranscription.formattedString
+        let alts = result.transcriptions.prefix(5).map(\.formattedString)
+        guard alts.count > 1, mode == .activeCommand else { return primary }
+        let vocab = (Self.baseContextualStrings + dynamicContextualTerms)
+            .map { $0.lowercased() }
+            .filter { $0.count >= 4 }
+
+        var bestText = primary
+        var bestBonus = 0
+        for (idx, cand) in alts.enumerated() {
+            let lower = cand.lowercased()
+            let hits = vocab.filter { lower.contains($0) }.count
+            // Only override Apple's #1 hypothesis when an alternative cleanly matches known songs/artists/terms
+            let score = hits * 10 - idx * 2
+            if hits > 0 && score > bestBonus {
+                bestBonus = score
+                bestText = cand
+            }
+        }
+        return bestText
     }
 
     private func handleTranscriptUpdate(text: String, isFinal: Bool) {

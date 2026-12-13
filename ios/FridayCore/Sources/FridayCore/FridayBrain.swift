@@ -415,7 +415,15 @@ public actor FridayBrain {
 
             // Path A: Official Spotify PKCE Connect — TRUE hands-free automatic playback on iOS!
             if let token = await localDelegate.validSpotifyAccessToken() {
-                if let found = try? await spotifyConnect.searchTrack(query: query, accessToken: token) {
+                // First try verified official Spotify search; if Spotify search misses, fall back to verified Kworb catalog + STILL autoplay via Connect!
+                let apiFound = try? await spotifyConnect.searchTrack(query: query, accessToken: token)
+                let resolvedTrack: SpotifyTrackResolved?
+                if let apiFound {
+                    resolvedTrack = apiFound
+                } else {
+                    resolvedTrack = await integrations.resolveSpotifyTrack(query: query)
+                }
+                if let found = resolvedTrack {
                     let byPart = found.artist.isEmpty ? "" : " by \(found.artist)"
                     let outcome = await spotifyConnect.playTrackUri(track: found, accessToken: token)
                     switch outcome {

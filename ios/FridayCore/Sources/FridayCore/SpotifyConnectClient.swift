@@ -116,14 +116,56 @@ public struct SpotifyConnectClient: Sendable {
         return SpotifyTokens(accessToken: access, refreshToken: refresh, expiresAtMs: expiresAtMs)
     }
 
+    public struct SpotifySearchCandidate: Sendable, Equatable {
+        public let trackId: String
+        public let title: String
+        public let artist: String
+        public let popularity: Int
+
+        public init(trackId: String, title: String, artist: String, popularity: Int = 50) {
+            self.trackId = trackId
+            self.title = title
+            self.artist = artist
+            self.popularity = popularity
+        }
+    }
+
+    /// Official Spotify `/v1/search` with structured `track:... artist:...` query (strips literal "by"),
+    /// fetches up to 10 candidates, and strictly verifies title + artist match so unrelated songs
+    /// (e.g. returning "Alam Ko Na" by DENY for "Isa Lang by Arthur Nery") are NEVER returned.
     public func searchTrack(query: String, accessToken: String) async throws -> SpotifyTrackResolved? {
+        let (qTitle, qArtist) = Self.splitTitleAndArtist(query)
+        var queriesToTry: [String] = []
+        if !qArtist.isEmpty {
+            queriesToTry.append("track:\(qTitle) artist:\(qArtist)")
+            queriesToTry.append("\(qTitle) \(qArtist)")
+        } else {
+            queriesToTry.append(qTitle)
+        }
+
+        var collected: [SpotifySearchCandidate] = []
+        var seenIds: Set<String> = []
+
+        for q in queriesToTry {
+            let batch = try await rawSearchTracks(q: q, accessToken: accessToken, limit: 10)
+            for item in batch where seenIds.insert(item.trackId).inserted {
+                collected.append(item)
+            }
+            if let verified = Self.pickBestCandidate(query: query, candidates: collected, minScore: 95) {
+                return verified
+            }
+        }
+        return Self.pickBestCandidate(query: query, candidates: collected, minScore: 65)
+    }
+
+    private func rawSearchTracks(q: String, accessToken: String, limit: Int) async throws -> [SpotifySearchCandidate] {
         var comps = URLComponents(string: "https://api.spotify.com/v1/search")
         comps?.queryItems = [
-            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "q", value: q),
             URLQueryItem(name: "type", value: "track"),
-            URLQueryItem(name: "limit", value: "1"),
+            URLQueryItem(name: "limit", value: String(limit)),
         ]
-        guard let url = comps?.url else { return nil }
+        guard let url = comps?.url else { return [] }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 8
@@ -135,16 +177,126 @@ public struct SpotifyConnectClient: Sendable {
         guard (200...299).contains(code),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tracks = root["tracks"] as? [String: Any],
-              let items = tracks["items"] as? [[String: Any]],
-              let first = items.first,
-              let id = first["id"] as? String,
-              let title = first["name"] as? String else {
-            return nil
+              let items = tracks["items"] as? [[String: Any]] else {
+            return []
         }
-        let artists = (first["artists"] as? [[String: Any]] ?? [])
-            .compactMap { $0["name"] as? String }
-            .joined(separator: ", ")
-        return SpotifyTrackResolved(trackId: id, title: title, artist: artists, source: "spotify-api")
+        return items.compactMap { item in
+            guard let id = item["id"] as? String, !id.isEmpty,
+                  let title = item["name"] as? String, !title.isEmpty else {
+                return nil
+            }
+            let artists = (item["artists"] as? [[String: Any]] ?? [])
+                .compactMap { $0["name"] as? String }
+                .joined(separator: ", ")
+            let pop = (item["popularity"] as? NSNumber)?.intValue ?? 50
+            return SpotifySearchCandidate(trackId: id, title: title, artist: artists, popularity: pop)
+        }
+    }
+
+    public static func splitTitleAndArtist(_ raw: String) -> (title: String, artist: String) {
+        let cleaned = raw
+            .replacingOccurrences(of: #"(?i)\s+(?:on|in|using)\s+(?:spotify|apple\s+music|youtube\s+music)\b.*$"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: CharacterSet(charactersIn: " .?!,\"'"))
+        if let byRange = cleaned.range(of: #"\s+by\s+"#, options: [.regularExpression, .caseInsensitive]) {
+            let t = String(cleaned[..<byRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let a = String(cleaned[byRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty && !a.isEmpty { return (t, a) }
+        }
+        return (cleaned, "")
+    }
+
+    public static func pickBestCandidate(
+        query: String,
+        candidates: [SpotifySearchCandidate],
+        minScore: Int = 65
+    ) -> SpotifyTrackResolved? {
+        let (rawTitle, rawArtist) = splitTitleAndArtist(query)
+        let qTitle = normalize(rawTitle)
+        let qTitleCollapsed = qTitle.replacingOccurrences(of: " ", with: "")
+        let qArtist = normalize(rawArtist)
+        let qTitleTokens = qTitle.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        let qArtistTokens = qArtist.split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        let qAllTokens = normalize("\(rawTitle) \(rawArtist)").split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        let wantsVariant = ["karaoke", "instrumental", "remix", "sped up", "slowed", "acoustic", "live", "cover"]
+            .contains { qTitle.contains($0) }
+
+        var best: (SpotifyTrackResolved, Int)?
+        for c in candidates {
+            let cTitle = normalize(c.title)
+            let cBase = normalize(c.title.components(separatedBy: "(").first?.components(separatedBy: " - ").first ?? c.title)
+            let cCollapsed = cTitle.replacingOccurrences(of: " ", with: "")
+            let cBaseCollapsed = cBase.replacingOccurrences(of: " ", with: "")
+            let cArtist = normalize(c.artist)
+            let cCombined = "\(cTitle) \(cArtist)"
+
+            var score = 0
+            // 1. Title match scoring
+            var titleMatched = false
+            if cTitle == qTitle || cBase == qTitle || cCollapsed == qTitleCollapsed || cBaseCollapsed == qTitleCollapsed {
+                score += 120
+                titleMatched = true
+            } else if cTitle.hasPrefix(qTitle + " ") || cBase.hasPrefix(qTitle + " ") {
+                score += 95
+                titleMatched = true
+            } else if !qTitleTokens.isEmpty {
+                let hitCount = qTitleTokens.filter { tok in
+                    cTitle.range(of: #"\b"# + NSRegularExpression.escapedPattern(for: tok) + #"\b"#, options: .regularExpression) != nil
+                }.count
+                if hitCount == qTitleTokens.count {
+                    score += 85
+                    titleMatched = true
+                } else if hitCount * 2 >= qTitleTokens.count && qTitleTokens.count >= 2 {
+                    score += 45
+                    titleMatched = true
+                } else if qArtist.isEmpty && cArtist == qTitle {
+                    // User asked for an artist name directly (e.g. "play Arthur Nery")
+                    score += 90
+                    titleMatched = true
+                } else if qArtist.isEmpty && qAllTokens.count >= 2 && qAllTokens.allSatisfy({ cCombined.contains($0) }) {
+                    // Query like "Isa Lang Arthur Nery" without "by"
+                    score += 110
+                    titleMatched = true
+                }
+            }
+
+            if !titleMatched {
+                score -= 90
+            }
+
+            // 2. Explicit artist match verification
+            if !qArtist.isEmpty {
+                let artistHit = cArtist == qArtist || cArtist.contains(qArtist) || qArtist.contains(cArtist) ||
+                    (!qArtistTokens.isEmpty && qArtistTokens.allSatisfy { cArtist.contains($0) })
+                if artistHit {
+                    score += 110
+                } else {
+                    score -= 130 // Hard reject wrong artist when user explicitly specified "by <Artist>"
+                }
+            }
+
+            // 3. Penalize karaoke/cover/sped-up versions unless requested
+            if !wantsVariant {
+                let variantNoise = ["karaoke", "instrumental", "sped up", "slowed", "tribute", "cover", "8d audio"]
+                if variantNoise.contains(where: { cTitle.contains($0) || cArtist.contains($0) }) {
+                    score -= 65
+                }
+            }
+
+            // 4. Mild popularity tie-breaker (0..10) so official studio master wins over re-uploads
+            score += min(10, max(0, c.popularity / 10))
+
+            if score >= minScore && score > (best?.1 ?? Int.min) {
+                best = (SpotifyTrackResolved(trackId: c.trackId, title: c.title, artist: c.artist, source: "spotify-api"), score)
+            }
+        }
+        return best?.0
+    }
+
+    private static func normalize(_ s: String) -> String {
+        s.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: #"[^a-z0-9\s]+"#, with: " ", options: .regularExpression)
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Calls `PUT /v1/me/player/play` to immediately autoplay the exact track on the user's Spotify device.

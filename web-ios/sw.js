@@ -1,4 +1,4 @@
-const CACHE_NAME = "friday-ios-pwa-v1.9.2";
+const CACHE_NAME = "friday-ios-pwa-v1.9.3";
 const SHELL_ASSETS = [
   "./",
   "./index.html",

@@ -329,6 +329,24 @@ public actor FridayLiveIntegrations {
         _ = await (ph, gl)
     }
 
+    /// Exports live pre-warmed song titles & artists so iOS `SFSpeechRecognitionRequest.contextualStrings`
+    /// recognizes OPM / Filipino & global song titles accurately (e.g. "Isa Lang", "Arthur Nery", "Multo").
+    public func cachedMusicVocabulary(limit: Int = 140) async -> [String] {
+        var terms: [String] = []
+        var seen: Set<String> = []
+        let rows = (dailyChartsCache["ph"]?.1 ?? []) + (dailyChartsCache["global"]?.1 ?? [])
+        for r in rows {
+            for candidate in [r.title, r.artist] {
+                let clean = candidate.components(separatedBy: "(").first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if clean.count >= 2 && clean.count <= 40 && seen.insert(clean.lowercased()).inserted {
+                    terms.append(clean)
+                    if terms.count >= limit { return terms }
+                }
+            }
+        }
+        return terms
+    }
+
     public func fetchMusicCharts(country: String = "ph", limit: Int = 10) async -> String {
         let code = country.lowercased().contains("global") || country.lowercased().contains("world") ? "global" : "ph"
         let rows = await loadKworbDaily(code: code)
@@ -535,9 +553,9 @@ public actor FridayLiveIntegrations {
 
             if hasExplicitBy {
                 if aNorm == qArtist || aNorm.contains(qArtist) || qArtist.contains(aNorm) {
-                    score += 90
+                    score += 100
                 } else {
-                    score -= 40
+                    score -= 130 // Hard reject wrong artist when user explicitly specified "by <Artist>"
                 }
             } else if score == 0 {
                 let combined = "\(tNorm) \(aNorm)"
@@ -615,7 +633,7 @@ public actor FridayLiveIntegrations {
     }
 
     public static func normalizeTrackText(_ raw: String) -> String {
-        raw.lowercased()
+        raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en_US_POSIX"))
             .replacingOccurrences(of: #"[^a-z0-9\s]+"#, with: " ", options: .regularExpression)
             .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)

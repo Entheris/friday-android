@@ -161,4 +161,31 @@ final class FridayCoreTests: XCTestCase {
         XCTAssertEqual(match?.trackId, "2IVsRhKrx8hlQBOWy4qebo")
         XCTAssertEqual(match?.artist, "Ricky Montgomery")
     }
+
+    func testSpotifyStrictCandidateScoringFixesIsaLangByArthurNery() {
+        let parser = LocalIntentParser()
+        let parsed = parser.parse("Play Isa Lang by Arthur Nery")
+        XCTAssertEqual(parsed?.toolName, FridayToolName.playMusic)
+        XCTAssertEqual(parsed?.arguments["query"], "Isa Lang by Arthur Nery")
+
+        let split = SpotifyConnectClient.splitTitleAndArtist("Isa Lang by Arthur Nery on Spotify")
+        XCTAssertEqual(split.title, "Isa Lang")
+        XCTAssertEqual(split.artist, "Arthur Nery")
+
+        // Must pick exact original "Isa lang" by Arthur Nery over higher-popularity unrelated "Alam Ko Na" by DENY and Karaoke cover
+        let candidates: [SpotifyConnectClient.SpotifySearchCandidate] = [
+            .init(trackId: "5sxzyd1SIx7COY68mfEO3y", title: "Alam Ko Na", artist: "DENȲ", popularity: 95),
+            .init(trackId: "karaoke123456789012345", title: "Isa Lang (Karaoke Version)", artist: "Arthur Nery Tribute", popularity: 75),
+            .init(trackId: "0HAG6nIiEKd75yGpovuSJQ", title: "Isa lang", artist: "Arthur Nery", popularity: 82),
+        ]
+        let winner = SpotifyConnectClient.pickBestCandidate(query: "Isa Lang by Arthur Nery", candidates: candidates)
+        XCTAssertEqual(winner?.trackId, "0HAG6nIiEKd75yGpovuSJQ")
+        XCTAssertEqual(winner?.artist, "Arthur Nery")
+
+        // When only unrelated song is returned, must return nil (hard-reject wrong track!)
+        let wrongOnly: [SpotifyConnectClient.SpotifySearchCandidate] = [
+            .init(trackId: "5sxzyd1SIx7COY68mfEO3y", title: "Alam Ko Na", artist: "DENȲ", popularity: 95),
+        ]
+        XCTAssertNil(SpotifyConnectClient.pickBestCandidate(query: "Isa Lang by Arthur Nery", candidates: wrongOnly))
+    }
 }

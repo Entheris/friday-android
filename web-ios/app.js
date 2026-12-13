@@ -34,6 +34,7 @@
         openAiKey: "",
         autoSpeak: true,
         wakeWord: false,
+        speechLocale: "en-PH",
         voiceEngine: "elevenlabs",
         elevenKey: "",
         elevenVoiceId: "Xb7hH8MSUJpSbSDYk0k2",
@@ -266,11 +267,11 @@
     if (playOn) {
       return { tool: "play_music", args: { query: cleanMusicTail(playOn[1]), app: playOn[2] } };
     }
-    const playSong = raw.match(/^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([A-Za-z0-9\s'",&.\-]+)|([A-Za-z0-9\s'",&.\-]{2,44}\s+by\s+[A-Za-z0-9\s'",&.\-]{2,36}))[\s.!?]*$/i);
+    const playSong = raw.match(/^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([\p{L}\p{N}\s'",&.\-]+)|([\p{L}\p{N}\s'",&.\-]{2,48}\s+by\s+[\p{L}\p{N}\s'",&.\-]{2,40}))[\s.!?]*$/iu);
     if (playSong) {
       return { tool: "play_music", args: { query: cleanMusicTail(playSong[1] || playSong[2]) } };
     }
-    const playDirect = raw.match(/^(?:play|put\s+on)\s+(?:me\s+)?([A-Za-z0-9][A-Za-z0-9\s'",&.\-]{1,46})[\s.!?]*$/i);
+    const playDirect = raw.match(/^(?:play|put\s+on)\s+(?:me\s+)?([\p{L}\p{N}][\p{L}\p{N}\s'",&.\-]{1,50})[\s.!?]*$/iu);
     if (playDirect) {
       const q = cleanMusicTail(playDirect[1]);
       const ql = q.toLowerCase();
@@ -630,29 +631,170 @@
     }
   }
 
+  function normalizeMusicStr(s) {
+    return (s || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function splitSongTitleArtist(raw) {
+    const cleaned = (raw || "")
+      .replace(/\s+(?:on|in|using)\s+(?:spotify|apple\s+music|youtube\s+music)\b.*$/i, "")
+      .replace(/^[\s"']+|[\s.?!,"']+$/g, "");
+    const m = cleaned.match(/^(.+?)\s+by\s+(.+)$/i);
+    if (m && m[1].trim() && m[2].trim()) {
+      return { title: m[1].trim(), artist: m[2].trim() };
+    }
+    return { title: cleaned, artist: "" };
+  }
+
+  function pickBestSpotifyCandidate(query, items, minScore = 65) {
+    const { title: rawTitle, artist: rawArtist } = splitSongTitleArtist(query);
+    const qTitle = normalizeMusicStr(rawTitle);
+    const qCollapsed = qTitle.replace(/\s+/g, "");
+    const qArtist = normalizeMusicStr(rawArtist);
+    const qTitleTokens = qTitle.split(" ").filter(Boolean);
+    const qArtistTokens = qArtist.split(" ").filter(Boolean);
+    const qAllTokens = normalizeMusicStr(`${rawTitle} ${rawArtist}`).split(" ").filter(Boolean);
+    const wantsVariant = /(karaoke|instrumental|remix|sped up|slowed|acoustic|live|cover)/i.test(qTitle);
+
+    let best = null;
+    let bestScore = -9999;
+
+    for (const item of items || []) {
+      if (!item || !item.id || !item.name) continue;
+      const artistStr = (item.artists || []).map((a) => a.name).join(", ");
+      const cTitle = normalizeMusicStr(item.name);
+      const cBase = normalizeMusicStr(item.name.split("(")[0].split(" - ")[0]);
+      const cCollapsed = cTitle.replace(/\s+/g, "");
+      const cBaseCollapsed = cBase.replace(/\s+/g, "");
+      const cArtist = normalizeMusicStr(artistStr);
+      const cCombined = `${cTitle} ${cArtist}`;
+
+      let score = 0;
+      let titleMatched = false;
+      if (cTitle === qTitle || cBase === qTitle || cCollapsed === qCollapsed || cBaseCollapsed === qCollapsed) {
+        score += 120;
+        titleMatched = true;
+      } else if (cTitle.startsWith(qTitle + " ") || cBase.startsWith(qTitle + " ")) {
+        score += 95;
+        titleMatched = true;
+      } else if (qTitleTokens.length) {
+        const hits = qTitleTokens.filter((tok) => new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(cTitle)).length;
+        if (hits === qTitleTokens.length) {
+          score += 85;
+          titleMatched = true;
+        } else if (hits * 2 >= qTitleTokens.length && qTitleTokens.length >= 2) {
+          score += 45;
+          titleMatched = true;
+        } else if (!qArtist && cArtist === qTitle) {
+          score += 90;
+          titleMatched = true;
+        } else if (!qArtist && qAllTokens.length >= 2 && qAllTokens.every((t) => cCombined.includes(t))) {
+          score += 110;
+          titleMatched = true;
+        }
+      }
+      if (!titleMatched) score -= 90;
+
+      if (qArtist) {
+        const artistHit =
+          cArtist === qArtist ||
+          cArtist.includes(qArtist) ||
+          qArtist.includes(cArtist) ||
+          (qArtistTokens.length > 0 && qArtistTokens.every((t) => cArtist.includes(t)));
+        score += artistHit ? 110 : -130;
+      }
+
+      if (!wantsVariant && /(karaoke|instrumental|sped up|slowed|tribute|cover|8d audio)/i.test(`${cTitle} ${cArtist}`)) {
+        score -= 65;
+      }
+
+      score += Math.min(10, Math.max(0, Math.floor((item.popularity || 50) / 10)));
+      if (score >= minScore && score > bestScore) {
+        bestScore = score;
+        best = { id: item.id, title: item.name, artist: artistStr };
+      }
+    }
+    return best;
+  }
+
+  async function findSpotifyDeviceWeb(token) {
+    try {
+      const r = await fetch("https://api.spotify.com/v1/me/player/devices", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!r.ok) return null;
+      const j = await r.json();
+      const devices = j.devices || [];
+      if (!devices.length) return null;
+      devices.sort((a, b) => {
+        if (!!a.is_active !== !!b.is_active) return a.is_active ? -1 : 1;
+        const aPhone = (a.type || "").toLowerCase() === "smartphone";
+        const bPhone = (b.type || "").toLowerCase() === "smartphone";
+        return aPhone === bPhone ? 0 : aPhone ? -1 : 1;
+      });
+      return devices[0];
+    } catch {
+      return null;
+    }
+  }
+
   async function resolveAndPlaySpotifyWeb(query) {
     const token = await getValidSpotifyToken();
     if (!token) return null;
     try {
-      const sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(query)}&type=track&limit=1`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!sr.ok) return null;
-      const sj = await sr.json();
-      const item = sj.tracks && sj.tracks.items && sj.tracks.items[0];
-      if (!item || !item.id) return null;
-      const title = item.name || query;
-      const artist = (item.artists || []).map((a) => a.name).join(", ");
-      const trackUrl = `https://open.spotify.com/track/${item.id}`;
+      const { title: qTitle, artist: qArtist } = splitSongTitleArtist(query);
+      const queriesToTry = qArtist ? [`track:${qTitle} artist:${qArtist}`, `${qTitle} ${qArtist}`] : [qTitle];
+      const collected = [];
+      const seen = new Set();
+      let matched = null;
 
-      const pr = await fetch("https://api.spotify.com/v1/me/player/play", {
-        method: "PUT",
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ uris: [`spotify:track:${item.id}`] }),
-      });
+      for (const qStr of queriesToTry) {
+        const sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(qStr)}&type=track&limit=10`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!sr.ok) continue;
+        const sj = await sr.json();
+        for (const it of (sj.tracks && sj.tracks.items) || []) {
+          if (it && it.id && !seen.has(it.id)) {
+            seen.add(it.id);
+            collected.push(it);
+          }
+        }
+        matched = pickBestSpotifyCandidate(query, collected, 95);
+        if (matched) break;
+      }
+      if (!matched) matched = pickBestSpotifyCandidate(query, collected, 65);
+      if (!matched) return null;
+
+      const { id, title, artist } = matched;
+      const trackUrl = `https://open.spotify.com/track/${id}`;
+
+      const tryPlay = (deviceId) =>
+        fetch(`https://api.spotify.com/v1/me/player/play${deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""}`, {
+          method: "PUT",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ uris: [`spotify:track:${id}`] }),
+        });
+
+      let pr = await tryPlay(null);
+      let activeDevName = "";
+      if (pr.status === 404) {
+        const dev = await findSpotifyDeviceWeb(token);
+        if (dev && dev.id) {
+          pr = await tryPlay(dev.id);
+          activeDevName = dev.name || "";
+        }
+      }
+
       if (pr.ok) {
         return {
-          text: `Now playing "${title}"${artist ? ` by ${artist}` : ""} on Spotify.`,
+          text: `Now playing "${title}"${artist ? ` by ${artist}` : ""} on Spotify${activeDevName ? ` (${activeDevName})` : ""}.`,
           source: "Spotify",
           actionUrl: trackUrl,
           actionLabel: `View "${title}" in Spotify`,
@@ -670,7 +812,7 @@
         };
       }
       return {
-        text: `Found "${title}"${artist ? ` by ${artist}` : ""}. Tap below to wake Spotify on your iPhone (or play once on Spotify first so Connect is active).`,
+        text: `Found "${title}"${artist ? ` by ${artist}` : ""}. Tap below to open Spotify (tip: play a song once in Spotify first so Spotify Connect stays awake on your iPhone).`,
         source: "Spotify",
         actionUrl: trackUrl,
         actionLabel: `Play "${title}" in Spotify`,
@@ -1131,7 +1273,7 @@
       const rec = new SpeechRec();
       rec.continuous = true;
       rec.interimResults = true;
-      rec.lang = "en-US";
+      rec.lang = state.settings.speechLocale || "en-PH";
       rec.onresult = (e) => {
         let text = "";
         for (let i = e.resultIndex; i < e.results.length; i++) {
@@ -1183,15 +1325,33 @@
     setStatus("listening", "LISTENING · Speak now");
 
     const rec = new SpeechRec();
-    rec.continuous = true;
+    rec.continuous = false; // Avoids iOS Safari duplicate chunk concatenation bugs!
     rec.interimResults = true;
-    rec.lang = "en-US";
+    rec.maxAlternatives = 5;
+    rec.lang = state.settings.speechLocale || "en-PH";
+    const opmVocab = [
+      "isa lang", "arthur nery", "multo", "cup of joe", "dionela", "tj monterde", "bini",
+      "maki", "hev abi", "zack tabudlo", "ben&ben", "sb19", "earl agustin", "rob deniel",
+      "adie", "sunkissed lola", "lola amour", "mr loverman", "ricky montgomery", "spotify", "valorant", "bacolod",
+    ];
     rec.onresult = (e) => {
-      let full = "";
+      const parts = [];
       for (let i = 0; i < e.results.length; i++) {
-        full += e.results[i][0].transcript + " ";
+        const res = e.results[i];
+        let bestChunk = res[0].transcript;
+        let bestBonus = 0;
+        for (let a = 0; a < res.length; a++) {
+          const t = (res[a].transcript || "").trim();
+          const low = t.toLowerCase();
+          const hits = opmVocab.filter((v) => low.includes(v)).length;
+          if (hits > 0 && hits * 10 - a * 2 > bestBonus) {
+            bestBonus = hits * 10 - a * 2;
+            bestChunk = t;
+          }
+        }
+        parts.push(bestChunk);
       }
-      latestTranscript = full.trim();
+      latestTranscript = parts.join(" ").replace(/\s+/g, " ").trim();
       liveTranscriptEl.textContent = latestTranscript || "Listening…";
       liveAmplitude = 0.72;
       clearTimeout(silenceTimer);
@@ -1701,6 +1861,7 @@
     $("setOpenAiKey").value = state.settings.openAiKey;
     $("setAutoSpeak").checked = !!state.settings.autoSpeak;
     $("setWakeWord").checked = !!state.settings.wakeWord;
+    $("setSpeechLocale").value = state.settings.speechLocale || "en-PH";
     $("setVoiceEngine").value = state.settings.voiceEngine;
     $("setElevenKey").value = state.settings.elevenKey;
     $("setSpotifyClientId").value = state.settings.spotifyClientId || "";
@@ -1748,6 +1909,7 @@
       else stopWakeListener();
       setStatus("idle");
     };
+    $("setSpeechLocale").onchange = (e) => update("speechLocale", e.target.value);
     $("setVoiceEngine").onchange = (e) => update("voiceEngine", e.target.value);
     $("setElevenKey").onchange = (e) => update("elevenKey", e.target.value.trim());
     $("setElevenVoice").onchange = (e) => update("elevenVoiceId", e.target.value);

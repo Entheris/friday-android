@@ -2,6 +2,15 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.3-alpha.1] — Fix iOS Voice Transcription (en-PH + OPM Vocabulary) & Spotify Exact Song Accuracy
+- **Fixed Wrong Spotify Song Matches (e.g. `"Isa Lang by Arthur Nery"` returning `"Alam Ko Na"` by DENȲ):**
+  - Replaced single-result raw `q="Isa Lang by Arthur Nery"&limit=1` search (where Spotify treated literal `"by"` as a keyword and blindly returned `items[0]`) with structured `track:<title> artist:<artist>` + `<title> <artist>` queries (`limit=10`) and a strict relevance scorer that verifies title & artist match, penalizes karaoke/cover/sped-up noise, and hard-rejects mismatched artists (`-130`) across both Native iOS (`SpotifyConnectClient.swift`) and the Safari Web App (`web-ios/app.js`).
+  - Added automatic Kworb verified-catalog fallback feeding directly into Spotify Connect autoplay if `/v1/search` misses, plus idle-device auto-targeting (`GET /v1/me/player/devices`) on the Safari Web App.
+- **Fixed iOS Voice Transcription Mishearing OPM / Filipino Song Titles (e.g. `"Isa Lang by Arthur Nery"` → `"Islam by Apple Music"`):**
+  - Switched default iOS Speech Recognition locale from `en-US` to **`en-PH` (English · Philippines / Taglish)** with a Control Center accent picker (`en-PH`, `en-US`, `fil-PH`, `en-GB`, `auto`) across both Native iOS (`VoiceAndWakeManager.swift`) and Safari PWA (`web-ios/app.js`).
+  - Injected Apple `SFSpeechAudioBufferRecognitionRequest.contextualStrings` with live pre-warmed PH/Global Top 200 song titles & OPM artists (`Arthur Nery`, `Isa Lang`, `Cup of Joe`, `Multo`, `Dionela`, `BINI`, etc.), enabled Apple cloud dictation for active commands (keeping wake standby on-device), added N-best alternative re-ranking, and fixed Safari `continuous = false` chunk duplication.
+  - Expanded `FridayCoreTests` to `10` Swift unit tests including an exact regression test for `"Isa Lang by Arthur Nery"` vs `"Alam Ko Na"` by `DENȲ`.
+
 ## [1.9.2-alpha.1] — iOS Spotify True Autoplay (Official PKCE Spotify Connect) & 25,000-Track Fuzzy Resolver
 - **Official Spotify PKCE Autoplay on iOS (`SpotifyConnectClient.swift`, `SpotifyAuthSession.swift`, `FridayBrain.swift`, `FridayViewModel.swift`, `BriefingAndSettingsViews.swift`, `web-ios/app.js`):**
   - Because Apple & Spotify block raw iOS URL schemes from pressing Play automatically without a tap, added official **Spotify Web API PKCE** (`ASWebAuthenticationSession` on Native iOS using `friday://spotify-callback`, plus Web Crypto PKCE on Safari PWA) with zero Client Secret required.

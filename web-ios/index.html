@@ -172,6 +172,14 @@
           <h3>Voice &amp; Wake Word</h3>
           <label class="toggle-row"><input id="setAutoSpeak" type="checkbox" checked /> <span>Auto-Speak Replies</span></label>
           <label class="toggle-row"><input id="setWakeWord" type="checkbox" /> <span>Hands-Free "Hey FRIDAY" (Foreground)</span></label>
+          <label>Voice Recognition Accent
+            <select id="setSpeechLocale">
+              <option value="en-PH">English (Philippines · Taglish)</option>
+              <option value="en-US">English (US)</option>
+              <option value="fil-PH">Filipino / Tagalog</option>
+              <option value="en-GB">English (UK)</option>
+            </select>
+          </label>
           <label>Voice Engine
             <select id="setVoiceEngine">
               <option value="elevenlabs">ElevenLabs Neural</option>
@@ -209,7 +217,7 @@
 
         <div class="setting-group">
           <h3>Native iOS App &amp; Android</h3>
-          <p class="hint-text">Running FRIDAY iOS Web App v1.9.2-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
+          <p class="hint-text">Running FRIDAY iOS Web App v1.9.3-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
           <div class="btn-row">
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/releases/latest" target="_blank" rel="noopener">Download Native .ipa / .apk</a>
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/blob/main/docs/IOS_INSTALL.md" target="_blank" rel="noopener">iOS Sideload Guide</a>

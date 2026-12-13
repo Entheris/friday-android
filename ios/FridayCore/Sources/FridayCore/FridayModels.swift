@@ -199,6 +199,7 @@ public struct FridaySettings: Codable, Sendable, Equatable {
     public var elevenLabsVoiceName: String = "Alice"
     public var elevenLabsModelId: String = "eleven_flash_v2_5"
     public var wakeWordEnabled: Bool = false
+    public var speechLocale: String = "en-PH"
     public var themePreset: FridayThemePreset = .cyberViolet
 
     public init() {}
@@ -218,6 +219,7 @@ public struct FridaySettings: Codable, Sendable, Equatable {
         elevenLabsVoiceName = try c.decodeIfPresent(String.self, forKey: .elevenLabsVoiceName) ?? "Alice"
         elevenLabsModelId = try c.decodeIfPresent(String.self, forKey: .elevenLabsModelId) ?? "eleven_flash_v2_5"
         wakeWordEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? false
+        speechLocale = try c.decodeIfPresent(String.self, forKey: .speechLocale) ?? "en-PH"
         themePreset = try c.decodeIfPresent(FridayThemePreset.self, forKey: .themePreset) ?? .cyberViolet
     }
 }

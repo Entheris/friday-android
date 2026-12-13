@@ -224,6 +224,16 @@ struct ControlCenterSheetView: View {
                         get: { vm.settings.wakeWordEnabled },
                         set: { val in vm.updateSettings { $0.wakeWordEnabled = val } }
                     ))
+                    Picker("Voice Recognition Accent", selection: Binding(
+                        get: { vm.settings.speechLocale },
+                        set: { val in vm.updateSettings { $0.speechLocale = val } }
+                    )) {
+                        Text("English (Philippines · Taglish)").tag("en-PH")
+                        Text("English (US)").tag("en-US")
+                        Text("Filipino / Tagalog").tag("fil-PH")
+                        Text("English (UK)").tag("en-GB")
+                        Text("iPhone Default").tag("auto")
+                    }
                     Picker("Voice Engine", selection: Binding(
                         get: { vm.settings.voiceEngine },
                         set: { val in vm.updateSettings { $0.voiceEngine = val } }
@@ -402,7 +412,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.9.2-alpha.1")
+                    LabeledContent("Version", value: "1.9.3-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

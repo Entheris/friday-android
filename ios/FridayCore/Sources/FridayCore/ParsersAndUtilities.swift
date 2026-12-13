@@ -279,13 +279,13 @@ public struct LocalIntentParser: Sendable {
                 return ParsedLocalIntent(toolName: FridayToolName.playMusic, arguments: ["query": song, "app": app], reason: "Music playback on app")
             }
         }
-        if let m = captureGroups(in: raw, pattern: #"(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([A-Za-z0-9\s'",&.\-]+)|([A-Za-z0-9\s'",&.\-]{2,44}\s+by\s+[A-Za-z0-9\s'",&.\-]{2,36}))[\s.!?]*$"#) {
+        if let m = captureGroups(in: raw, pattern: #"(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([\p{L}\p{N}\s'",&.\-]+)|([\p{L}\p{N}\s'",&.\-]{2,48}\s+by\s+[\p{L}\p{N}\s'",&.\-]{2,40}))[\s.!?]*$"#) {
             let q = cleanMusicTail(m.first(where: { !$0.isEmpty }) ?? "")
             if !q.isEmpty {
                 return ParsedLocalIntent(toolName: FridayToolName.playMusic, arguments: ["query": q], reason: "Song playback")
             }
         }
-        if let direct = captureGroup(in: raw, pattern: #"(?i)^(?:play|put\s+on)\s+(?:me\s+)?([A-Za-z0-9][A-Za-z0-9\s'",&.\-]{1,46})[\s.!?]*$"#, group: 1) {
+        if let direct = captureGroup(in: raw, pattern: #"(?i)^(?:play|put\s+on)\s+(?:me\s+)?([\p{L}\p{N}][\p{L}\p{N}\s'",&.\-]{1,50})[\s.!?]*$"#, group: 1) {
             let cand = cleanMusicTail(direct)
             let cl = cand.lowercased()
             let words = cl.split(separator: " ")
