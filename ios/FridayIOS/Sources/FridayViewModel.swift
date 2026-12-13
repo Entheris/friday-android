@@ -20,6 +20,8 @@ final class FridayViewModel: ObservableObject {
     @Published var briefingGaming: String = ""
     @Published var isLoadingBriefing = false
     @Published var elevenLabsVoices: [ElevenLabsVoiceOption] = ElevenLabsVoiceOption.defaults
+    @Published var geminiModels: [String] = FridayBrain.presetGeminiModels
+    @Published var geminiModelStatusMessage: String = ""
     @Published var voiceStatusMessage: String = ""
     @Published var spotifyStatusMessage: String = ""
 
@@ -305,6 +307,38 @@ final class FridayViewModel: ObservableObject {
         vault.hasKey(key)
     }
 
+    func fetchGeminiModels() {
+        guard let key = vault.get(.geminiApiKey), !key.isEmpty else {
+            geminiModelStatusMessage = "Paste and save your Gemini API key first."
+            return
+        }
+        geminiModelStatusMessage = "Loading live Gemini models…"
+        Task {
+            do {
+                let list = try await brain.fetchAvailableGeminiModels(apiKey: key)
+                if !list.isEmpty {
+                    var merged = list
+                    if !merged.contains(self.settings.geminiModel) && !self.settings.geminiModel.isEmpty {
+                        // Prefer switching automatically if current model is missing from live list
+                        let top = merged[0]
+                        self.updateSettings { $0.geminiModel = top }
+                        self.geminiModelStatusMessage = "✓ Loaded \(list.count) live models · Switched to \(top)."
+                    } else {
+                        self.geminiModelStatusMessage = "✓ Loaded \(list.count) live models from your Gemini key."
+                    }
+                    if !merged.contains(self.settings.geminiModel) {
+                        merged.insert(self.settings.geminiModel, at: 0)
+                    }
+                    self.geminiModels = merged
+                } else {
+                    self.geminiModelStatusMessage = "No chat models returned for this key."
+                }
+            } catch {
+                self.geminiModelStatusMessage = error.localizedDescription
+            }
+        }
+    }
+
     func fetchElevenLabsVoices() {
         guard let key = vault.get(.elevenLabsApiKey), !key.isEmpty else {
             voiceStatusMessage = "Paste your ElevenLabs key first."
@@ -555,6 +589,15 @@ extension FridayViewModel: FridayLocalToolDelegate {
 
     func reportSpotifyDiagnostic(_ message: String) async {
         spotifyStatusMessage = message
+    }
+
+    func didAutoSelectGeminiModel(_ model: String) async {
+        guard !model.isEmpty else { return }
+        if !geminiModels.contains(model) {
+            geminiModels.insert(model, at: 0)
+        }
+        updateSettings { $0.geminiModel = model }
+        geminiModelStatusMessage = "✓ Auto-switched to active Gemini model: \(model)"
     }
 
     func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async {

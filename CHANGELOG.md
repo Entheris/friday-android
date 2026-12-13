@@ -2,6 +2,16 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.5-alpha.1] — Fix iOS Gemini 404 Retired Model Error (`gemini-2.5-flash`) with Live Model Discovery & Auto-Failover
+- **Fixed `HTTP 404: This model models/gemini-2.5-flash is no longer available to new users` across both Native iOS (`.ipa`) and iPhone Safari Web App (`web-ios/`):**
+  - Upgraded the default Gemini model from retired `gemini-2.5-flash` to Google's rolling **`gemini-flash-latest`** alias and added automatic on-load migration for existing iOS users who still had `gemini-2.5-flash` saved.
+  - Added full **live model discovery (`GET /v1beta/models`) + automatic multi-model failover** on HTTP `404`, `429`, `500`, `503`, and `504` (`FridayBrain.swift` + `web-ios/app.js`). Whenever a saved model returns `404`, FRIDAY automatically discovers the best active Flash model available for the user's own API key, completes the response seamlessly, and persists the working replacement model automatically.
+  - Added automatic self-recovery on HTTP `400` if a Gemini 3.x model rejects `thinkingConfig`/`thinkingBudget` or tool declarations, merged consecutive same-role chat history turns to prevent multi-turn `400` errors, and replaced raw JSON error dumps with clean readable error messages.
+  - Added a **Gemini Model** dropdown picker and **Load My Gemini Models** button inside Control Center → AI Engine on both Native iOS (`BriefingAndSettingsViews.swift`) and Safari Web App (`web-ios/index.html`, `web-ios/app.js`).
+  - Slightly extended Safari Web App voice pause tolerance (`2.2s` → `2.7s`) so mid-sentence thinking pauses don't clip the end of spoken questions.
+  - Expanded `FridayCoreTests` to `12` Swift unit tests including a full `URLProtocol` end-to-end simulation of the exact `gemini-2.5-flash` HTTP 404 → live `/v1beta/models` discovery → `gemini-3.5-flash-lite` auto-failover & persistence flow.
+- *Note: iOS-only release — Android source code untouched.*
+
 ## [1.9.4-alpha.1] — iOS-Only Spotify Autoplay Reliability, Background Wake Retry & Exact Diagnostics
 - **Fixed Native iOS Autoplay Freezing When Waking Spotify (`FridayViewModel.swift`, `SpotifyConnectClient.swift`, `FridayBrain.swift`, `BriefingAndSettingsViews.swift`):**
   - Wrapped `wakeSpotifyAndPlay` in `UIApplication.shared.beginBackgroundTask(withName: "FridaySpotifyAutoplay")` so iOS keeps FRIDAY alive while Spotify boots and registers on Spotify Connect, retrying playback with automatic `PUT /v1/me/player` device transfer (and filtering out `is_restricted` devices) until the track starts playing.

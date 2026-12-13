@@ -198,4 +198,126 @@ final class FridayCoreTests: XCTestCase {
         XCTAssertEqual(appPrefixed?.arguments["query"], "Isa Lang by Arthur Nery")
         XCTAssertEqual(appPrefixed?.arguments["app"], "Spotify")
     }
+
+    func testGeminiModelRankingLegacyMigrationAndErrorExtraction() throws {
+        // Legacy saved "gemini-2.5-flash" must auto-migrate on decode to "gemini-flash-latest"
+        let legacyJson = #"{"userNickname":"boss","geminiModel":"gemini-2.5-flash"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(FridaySettings.self, from: legacyJson)
+        XCTAssertEqual(decoded.geminiModel, FridaySettings.defaultGeminiModel)
+
+        // Filter & rank live /v1beta/models output: drop embedding/imagen/veo/tts/gemma, prioritize Flash 3.x / latest
+        let ranked = FridayBrain.filterAndRankChatModels([
+            "models/text-embedding-004",
+            "models/imagen-3.0-generate-002",
+            "models/gemma-3-27b-it",
+            "models/gemini-2.5-pro",
+            "models/gemini-3.5-flash-lite",
+            "models/gemini-flash-latest",
+        ])
+        XCTAssertEqual(ranked.first, "gemini-flash-latest")
+        XCTAssertTrue(ranked.contains("gemini-3.5-flash-lite"))
+        XCTAssertFalse(ranked.contains("text-embedding-004"))
+        XCTAssertFalse(ranked.contains("imagen-3.0-generate-002"))
+        XCTAssertFalse(ranked.contains("gemma-3-27b-it"))
+
+        let chain = FridayBrain.buildGeminiFallbackChain(excluding: "gemini-2.5-flash", liveModels: ranked)
+        XCTAssertFalse(chain.contains("gemini-2.5-flash"))
+        XCTAssertEqual(chain.first, "gemini-flash-latest")
+
+        // Clean error extraction (never dump raw JSON!)
+        let errJson = #"{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}"#.data(using: .utf8)!
+        XCTAssertEqual(
+            FridayBrain.extractGeminiErrorMessage(from: errJson),
+            "This model models/gemini-2.5-flash is no longer available to new users."
+        )
+    }
+
+    func testGeminiAutoFailoverOn404AndAutoPersist() async {
+        final class MockDelegate: FridayLocalToolDelegate, @unchecked Sendable {
+            private let lock = NSLock()
+            var autoSelectedModel: String?
+            func saveMemory(key: String, value: String) async -> String { "" }
+            func searchMemory(query: String) async -> String { "" }
+            func addNote(title: String) async -> String { "" }
+            func listNotes() async -> String { "" }
+            func deviceStatusSummary() async -> String { "" }
+            func didAutoSelectGeminiModel(_ model: String) async {
+                lock.lock()
+                autoSelectedModel = model
+                lock.unlock()
+            }
+        }
+
+        final class MockGeminiURLProtocol: URLProtocol {
+            static let lock = NSLock()
+            nonisolated(unsafe) static var handler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.lock.lock()
+                let fn = Self.handler
+                Self.lock.unlock()
+                guard let fn else {
+                    client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                    return
+                }
+                do {
+                    let (resp, data) = try fn(request)
+                    client?.urlProtocol(self, didReceive: resp, cacheStoragePolicy: .notAllowed)
+                    client?.urlProtocol(self, didLoad: data)
+                    client?.urlProtocolDidFinishLoading(self)
+                } catch {
+                    client?.urlProtocol(self, didFailWithError: error)
+                }
+            }
+            override func stopLoading() {}
+        }
+
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [MockGeminiURLProtocol.self]
+        let mockSession = URLSession(configuration: cfg)
+        let brain = FridayBrain(session: mockSession)
+        let delegate = MockDelegate()
+
+        MockGeminiURLProtocol.lock.lock()
+        MockGeminiURLProtocol.handler = { req in
+            let urlStr = req.url?.absoluteString ?? ""
+            if urlStr.contains("/v1beta/models/gemini-2.5-flash:generateContent") {
+                let body = #"{"error":{"code":404,"message":"This model models/gemini-2.5-flash is no longer available to new users."}}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, body)
+            }
+            if urlStr.contains("/v1beta/models?pageSize=100") {
+                let body = #"{"models":[{"name":"models/text-embedding-004","supportedGenerationMethods":["embedContent"]},{"name":"models/gemini-3.5-flash-lite","supportedGenerationMethods":["generateContent"]}]}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            if urlStr.contains("/v1beta/models/gemini-3.5-flash-lite:generateContent") {
+                let body = #"{"candidates":[{"content":{"role":"model","parts":[{"text":"Take a quick shower first, boss — you'll feel way sharper for your game right after."}]}}]}"#.data(using: .utf8)!
+                return (HTTPURLResponse(url: req.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+            }
+            let body = #"{"error":{"code":404,"message":"Not found"}}"#.data(using: .utf8)!
+            return (HTTPURLResponse(url: req.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, body)
+        }
+        MockGeminiURLProtocol.lock.unlock()
+
+        var settings = FridaySettings()
+        settings.geminiModel = "gemini-2.5-flash" // Simulate user still having retired model saved!
+
+        let resp = await brain.handleTurn(
+            prompt: "What should I do right now, take a bath or play?",
+            sessionId: "test-s1",
+            history: [],
+            memoryFacts: [],
+            notes: [],
+            settings: settings,
+            geminiApiKey: "dummy-unit-test-key",
+            openAiApiKey: nil,
+            localDelegate: delegate,
+            onStatus: { _ in }
+        )
+
+        XCTAssertFalse(resp.message.isError)
+        XCTAssertTrue(resp.message.content.contains("Take a quick shower first"))
+        XCTAssertEqual(resp.message.modelUsed, "gemini/gemini-3.5-flash-lite")
+        XCTAssertEqual(delegate.autoSelectedModel, "gemini-3.5-flash-lite")
+    }
 }

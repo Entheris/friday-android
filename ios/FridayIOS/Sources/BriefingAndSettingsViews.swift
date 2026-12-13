@@ -174,10 +174,17 @@ struct ControlCenterSheetView: View {
                     }
 
                     if vm.settings.provider == .gemini {
-                        TextField("Gemini Model", text: Binding(
+                        let modelChoices: [String] = vm.geminiModels.contains(vm.settings.geminiModel)
+                            ? vm.geminiModels
+                            : ([vm.settings.geminiModel] + vm.geminiModels)
+                        Picker("Gemini Model", selection: Binding(
                             get: { vm.settings.geminiModel },
                             set: { val in vm.updateSettings { $0.geminiModel = val } }
-                        ))
+                        )) {
+                            ForEach(modelChoices, id: \.self) { m in
+                                Text(m).tag(m)
+                            }
+                        }
                         HStack {
                             Text("Gemini Key Status")
                             Spacer()
@@ -193,6 +200,15 @@ struct ControlCenterSheetView: View {
                             flushPendingKeys()
                         }
                         .disabled(geminiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                        Button("Load Models From My Gemini Key") {
+                            flushPendingKeys()
+                            vm.fetchGeminiModels()
+                        }
+                        if !vm.geminiModelStatusMessage.isEmpty {
+                            Text(vm.geminiModelStatusMessage)
+                                .font(.caption)
+                                .foregroundColor(vm.geminiModelStatusMessage.hasPrefix("✓") ? .green : .secondary)
+                        }
                     } else if vm.settings.provider == .openAiCompatible {
                         TextField("Base URL", text: Binding(
                             get: { vm.settings.openAiBaseUrl },
@@ -427,7 +443,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.9.4-alpha.1")
+                    LabeledContent("Version", value: "1.9.5-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

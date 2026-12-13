@@ -29,6 +29,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify web-ios JavaScript syntax
+        run: |
+          node --check web-ios/app.js
+          node --check web-ios/sw.js
+
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
 

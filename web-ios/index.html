@@ -158,8 +158,21 @@
             </select>
           </label>
           <div id="geminiFields">
-            <label>Gemini Model <input id="setGeminiModel" type="text" value="gemini-2.5-flash" /></label>
+            <label>Gemini Model
+              <select id="setGeminiModel">
+                <option value="gemini-flash-latest">gemini-flash-latest (Recommended · Auto-Latest)</option>
+                <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite</option>
+                <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite</option>
+              </select>
+            </label>
             <label>Gemini API Key <input id="setGeminiKey" type="password" placeholder="Paste Google AI Studio key…" /></label>
+            <div class="btn-row">
+              <button id="loadGeminiModelsBtn" class="ghost-btn">Load My Gemini Models</button>
+            </div>
+            <p id="geminiModelNote" class="hint-text">Auto-switches automatically if Google deprecates a model.</p>
           </div>
           <div id="openaiFields" class="hidden">
             <label>Base URL <input id="setOpenAiUrl" type="text" value="https://api.openai.com/v1" /></label>
@@ -218,7 +231,7 @@
 
         <div class="setting-group">
           <h3>Native iOS App &amp; Android</h3>
-          <p class="hint-text">Running FRIDAY iOS Web App v1.9.4-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
+          <p class="hint-text">Running FRIDAY iOS Web App v1.9.5-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
           <div class="btn-row">
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/releases/latest" target="_blank" rel="noopener">Download Native .ipa / .apk</a>
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/blob/main/docs/IOS_INSTALL.md" target="_blank" rel="noopener">iOS Sideload Guide</a>

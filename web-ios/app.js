@@ -2,6 +2,31 @@
   "use strict";
 
   const STORAGE_KEY = "friday_ios_pwa_state_v1";
+  const DEFAULT_GEMINI_MODEL = "gemini-flash-latest";
+  const LEGACY_RETIRED_GEMINI_MODELS = new Set([
+    "gemini-2.5-flash",
+    "models/gemini-2.5-flash",
+    "gemini-1.5-flash",
+    "gemini-1.5-pro",
+    "gemini-1.0-pro",
+  ]);
+  const PRESET_GEMINI_MODELS = [
+    "gemini-flash-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-3-flash-preview",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+  ];
+  const EXCLUDED_GEMINI_TOKENS = [
+    "embedding", "imagen", "veo", "aqa", "tts", "-image", "image-", "-live",
+    "computer-use", "robotics", "gemma", "learnlm", "vision", "audio",
+    "translate", "gemini-1.0", "gemini-1.5", "pro-vision", "deep-research",
+    "exp-03", "exp-08",
+  ];
+
   const DEFAULT_ELEVEN_VOICES = [
     { id: "Xb7hH8MSUJpSbSDYk0k2", label: "Alice · British · Confident" },
     { id: "EXAVITQu4vr4xnSDxMaL", label: "Sarah · Warm · Natural" },
@@ -27,7 +52,7 @@
         useDeviceLocation: true,
         theme: "cyberViolet",
         provider: "gemini",
-        geminiModel: "gemini-2.5-flash",
+        geminiModel: DEFAULT_GEMINI_MODEL,
         geminiKey: "",
         openAiUrl: "https://api.openai.com/v1",
         openAiModel: "gpt-4o-mini",
@@ -49,6 +74,7 @@
       notes: [],
       memory: [],
       elevenVoices: DEFAULT_ELEVEN_VOICES,
+      geminiModels: PRESET_GEMINI_MODELS.slice(),
       installDismissed: false,
     };
   }
@@ -64,6 +90,16 @@
         ...parsed,
         settings: { ...base.settings, ...(parsed.settings || {}) },
       };
+      // Seamlessly auto-upgrade retired gemini-2.5-flash / legacy models on load
+      const savedModel = (merged.settings.geminiModel || "").trim();
+      if (!savedModel || LEGACY_RETIRED_GEMINI_MODELS.has(savedModel.toLowerCase())) {
+        merged.settings.geminiModel = DEFAULT_GEMINI_MODEL;
+      } else {
+        merged.settings.geminiModel = savedModel.replace(/^models\//i, "");
+      }
+      if (!Array.isArray(merged.geminiModels) || !merged.geminiModels.length) {
+        merged.geminiModels = PRESET_GEMINI_MODELS.slice();
+      }
       if (!merged.sessions || !merged.sessions.length) {
         merged.sessions = base.sessions;
         merged.activeSessionId = base.activeSessionId;
@@ -87,6 +123,9 @@
   let liveAmplitude = 0;
   let spotifyLastDiag = "";
   let pendingSpotifyAutoplay = null; // { id, title, artist, ts }
+  let cachedLiveGeminiModels = [];
+  const modelsRejectingThinkingConfig = new Set();
+  let geminiModelLastDiag = "";
 
   function saveState() {
     try {
@@ -1211,32 +1250,126 @@
     { name: "calculate", description: "Evaluate an arithmetic expression.", parameters: { type: "OBJECT", properties: { expression: { type: "STRING" } }, required: ["expression"] } },
   ];
 
-  async function callGemini(history, prompt, toolRounds, includeTools) {
-    const model = (state.settings.geminiModel || "gemini-2.5-flash").trim();
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-    const contents = [];
+  function scoreGeminiModel(name) {
+    const l = (name || "").toLowerCase();
+    let score = 0;
+    if (l === "gemini-flash-latest") score += 360;
+    if (l.includes("flash")) score += 220;
+    if (l.includes("flash-lite")) score += 15;
+    if (l.includes("hydrogen")) score += 160;
+    if (l.includes("pro") || l.includes("neon") || l.includes("carbon") || l.includes("argon")) score += 110;
+    if (l.startsWith("gemini-3")) score += 130;
+    else if (l.startsWith("gemini-4")) score += 120;
+    else if (l.startsWith("gemini-2.5")) score += 90;
+    else if (l.startsWith("gemini-2.0")) score += 60;
+    if (!l.includes("preview") && !l.includes("exp") && !l.includes("-00")) score += 30;
+    return score;
+  }
+
+  function filterAndRankGeminiModels(rawNames) {
+    const seen = new Set();
+    const cleaned = (rawNames || [])
+      .map((n) => String(n || "").replace(/^models\//i, "").trim())
+      .filter((n) => {
+        if (!n) return false;
+        const k = n.toLowerCase();
+        if (seen.has(k)) return false;
+        seen.add(k);
+        return true;
+      });
+    const filtered = cleaned.filter((n) => {
+      const l = n.toLowerCase();
+      return l.startsWith("gemini-") && !EXCLUDED_GEMINI_TOKENS.some((tok) => l.includes(tok));
+    });
+    const pool = filtered.length ? filtered : cleaned;
+    return pool.sort((a, b) => scoreGeminiModel(b) - scoreGeminiModel(a));
+  }
+
+  function extractGeminiErrorMessage(rawText, status) {
+    try {
+      const j = JSON.parse(rawText);
+      if (j && j.error && j.error.message) return String(j.error.message).trim();
+    } catch {}
+    const clean = String(rawText || "").replace(/\s+/g, " ").trim();
+    return clean ? clean.slice(0, 160) : `HTTP ${status}`;
+  }
+
+  async function fetchLiveGeminiModels() {
+    const key = (state.settings.geminiKey || "").trim();
+    if (!key) throw new Error("Paste your Gemini API key first.");
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models?pageSize=100", {
+      headers: { "x-goog-api-key": key },
+    });
+    if (!r.ok) {
+      const msg = extractGeminiErrorMessage(await r.text(), r.status);
+      throw new Error(`HTTP ${r.status}: ${msg}`);
+    }
+    const j = await r.json();
+    const rawNames = (j.models || [])
+      .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes("generateContent"))
+      .map((m) => m.name);
+    const ranked = filterAndRankGeminiModels(rawNames);
+    if (ranked.length) {
+      cachedLiveGeminiModels = ranked;
+      state.geminiModels = ranked;
+      saveState();
+    }
+    return ranked;
+  }
+
+  function buildGeminiFallbackChain(failedModel, liveModels) {
+    const failedNorm = String(failedModel || "").replace(/^models\//i, "").trim().toLowerCase();
+    const seen = new Set([failedNorm]);
+    const out = [];
+    for (const c of [...(liveModels || []), ...PRESET_GEMINI_MODELS]) {
+      const clean = String(c || "").replace(/^models\//i, "").trim();
+      const k = clean.toLowerCase();
+      if (clean && !seen.has(k)) {
+        seen.add(k);
+        out.push(clean);
+      }
+    }
+    return out;
+  }
+
+  async function callGeminiOnce(model, history, prompt, toolRounds, includeTools, allowThinking = true, inlineSystem = false) {
+    const cleanModel = String(model || DEFAULT_GEMINI_MODEL).replace(/^models\//i, "").trim() || DEFAULT_GEMINI_MODEL;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+
+    // Strictly alternate user <-> model turns (merge consecutive same-role entries)
+    const merged = [];
     for (const m of history.slice(-8)) {
       if (m.isError || !m.content) continue;
       const role = m.role === "user" ? "user" : "model";
-      if (!contents.length && role !== "user") continue;
-      contents.push({ role, parts: [{ text: m.content }] });
+      if (!merged.length && role !== "user") continue;
+      if (merged.length && merged[merged.length - 1].role === role) {
+        merged[merged.length - 1].text += "\n" + m.content;
+      } else {
+        merged.push({ role, text: m.content });
+      }
     }
-    if (contents.length && contents[contents.length - 1].role === "user") contents.pop();
-    contents.push({ role: "user", parts: [{ text: prompt }] });
+    if (merged.length && merged[merged.length - 1].role === "user") merged.pop();
+
+    const contents = merged.map((h) => ({ role: h.role, parts: [{ text: h.text }] }));
+    const sysPrompt = buildSystemPrompt();
+    const effectivePrompt = inlineSystem ? `${sysPrompt}\n\nUser: ${prompt}` : prompt;
+    contents.push({ role: "user", parts: [{ text: effectivePrompt }] });
     for (const [modelContent, userParts] of toolRounds) {
       contents.push(modelContent);
       contents.push({ role: "user", parts: userParts });
     }
 
     const genCfg = { temperature: 0.35, maxOutputTokens: 900 };
-    if (model.toLowerCase().startsWith("gemini-2.5-flash")) {
+    const lowModel = cleanModel.toLowerCase();
+    const supportsThinking =
+      allowThinking &&
+      !modelsRejectingThinkingConfig.has(lowModel) &&
+      (lowModel.startsWith("gemini-2.5-flash") || lowModel.startsWith("gemini-3.5-flash"));
+    if (supportsThinking) {
       genCfg.thinkingConfig = { thinkingBudget: toolRounds.length === 0 ? 0 : 128 };
     }
-    const payload = {
-      system_instruction: { parts: [{ text: buildSystemPrompt() }] },
-      contents,
-      generationConfig: genCfg,
-    };
+    const payload = { contents, generationConfig: genCfg };
+    if (!inlineSystem) payload.system_instruction = { parts: [{ text: sysPrompt }] };
     if (includeTools) payload.tools = [{ function_declarations: GEMINI_TOOLS }];
 
     const resp = await fetch(url, {
@@ -1245,8 +1378,11 @@
       body: JSON.stringify(payload),
     });
     if (!resp.ok) {
-      const txt = await resp.text();
-      throw new Error(`HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+      const rawTxt = await resp.text();
+      const err = new Error(extractGeminiErrorMessage(rawTxt, resp.status));
+      err.status = resp.status;
+      err.model = cleanModel;
+      throw err;
     }
     const data = await resp.json();
     const content = data.candidates && data.candidates[0] && data.candidates[0].content;
@@ -1260,8 +1396,69 @@
         texts.push(p.text);
       }
     }
-    if (calls.length) return { kind: "tools", content, calls };
-    return { kind: "text", text: texts.join("\n").trim() || "No response returned." };
+    if (calls.length) return { kind: "tools", content, calls, modelUsed: cleanModel };
+    return { kind: "text", text: texts.join("\n").trim() || "No response returned.", modelUsed: cleanModel };
+  }
+
+  async function callGemini(history, prompt, toolRounds, includeTools) {
+    const initialModel = (state.settings.geminiModel || DEFAULT_GEMINI_MODEL).replace(/^models\//i, "").trim() || DEFAULT_GEMINI_MODEL;
+    try {
+      return await callGeminiOnce(initialModel, history, prompt, toolRounds, includeTools, true, false);
+    } catch (firstErr) {
+      const status = firstErr.status || 0;
+      const msgLower = String(firstErr.message || "").toLowerCase();
+
+      // 1. Auto-recover if Gemini 3.x / newer model rejects thinkingConfig
+      if (status === 400 && (msgLower.includes("thinkingconfig") || msgLower.includes("thinkingbudget") || msgLower.includes("thinking_config"))) {
+        modelsRejectingThinkingConfig.add(initialModel.toLowerCase());
+        return callGeminiOnce(initialModel, history, prompt, toolRounds, includeTools, false, false);
+      }
+
+      // 2. Auto-recover if a model rejects tools or system_instruction
+      if (status === 400 && includeTools && (msgLower.includes("function calling") || msgLower.includes("tool use") || msgLower.includes("developer instruction"))) {
+        return callGeminiOnce(initialModel, history, prompt, [], false, false, true);
+      }
+
+      // 3. Automatic live model discovery + multi-model failover on 404 (deprecated), 429, 500, 503, 504
+      if ([404, 429, 500, 503, 504].includes(status)) {
+        setStatus("thinking", "Switching to active Gemini model…");
+        let live = cachedLiveGeminiModels;
+        if (!live.length) {
+          try { live = await fetchLiveGeminiModels(); } catch { live = []; }
+        }
+        const candidates = buildGeminiFallbackChain(initialModel, live).slice(0, 4);
+        for (const cand of candidates) {
+          try {
+            const ok = await callGeminiOnce(cand, history, prompt, toolRounds, includeTools, true, false);
+            if (status === 404) {
+              state.settings.geminiModel = cand;
+              geminiModelLastDiag = `✓ Auto-switched from retired ${initialModel} to ${cand}`;
+              saveState();
+              syncSettingsUI();
+            }
+            return ok;
+          } catch (candErr) {
+            const cm = String(candErr.message || "").toLowerCase();
+            if (candErr.status === 400 && (cm.includes("thinkingconfig") || cm.includes("thinkingbudget") || cm.includes("thinking_config"))) {
+              modelsRejectingThinkingConfig.add(cand.toLowerCase());
+              try {
+                const ok2 = await callGeminiOnce(cand, history, prompt, toolRounds, includeTools, false, false);
+                if (status === 404) {
+                  state.settings.geminiModel = cand;
+                  geminiModelLastDiag = `✓ Auto-switched from retired ${initialModel} to ${cand}`;
+                  saveState();
+                  syncSettingsUI();
+                }
+                return ok2;
+              } catch {}
+            }
+          }
+        }
+      }
+
+      const hint = status === 404 ? " Open Control Center → AI Engine and tap Load Models." : "";
+      throw new Error(`Gemini error (HTTP ${status || "?"} · ${initialModel}): ${firstErr.message}${hint}`);
+    }
   }
 
   async function runAssistantTurn(prompt) {
@@ -1587,7 +1784,7 @@
       liveTranscriptEl.textContent = latestTranscript || "Listening…";
       liveAmplitude = 0.72;
       clearTimeout(silenceTimer);
-      silenceTimer = setTimeout(() => finishActiveListening(), 2200);
+      silenceTimer = setTimeout(() => finishActiveListening(), 2700);
     };
     rec.onerror = () => finishActiveListening();
     rec.onend = () => {
@@ -2095,6 +2292,29 @@
   function openModal(id) { $(id).classList.remove("hidden"); }
   function closeModal(id) { $(id).classList.add("hidden"); }
 
+  function populateGeminiModelSelect() {
+    const sel = $("setGeminiModel");
+    if (!sel) return;
+    const current = (state.settings.geminiModel || DEFAULT_GEMINI_MODEL).trim() || DEFAULT_GEMINI_MODEL;
+    const pool = Array.isArray(state.geminiModels) && state.geminiModels.length ? state.geminiModels : PRESET_GEMINI_MODELS;
+    const seen = new Set();
+    const choices = [current, ...pool, ...PRESET_GEMINI_MODELS].filter((m) => {
+      const clean = String(m || "").trim();
+      const k = clean.toLowerCase();
+      if (!clean || seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    sel.innerHTML = "";
+    choices.forEach((m) => {
+      const opt = document.createElement("option");
+      opt.value = m;
+      opt.textContent = m === DEFAULT_GEMINI_MODEL ? `${m} (Recommended · Auto-Latest)` : m;
+      sel.appendChild(opt);
+    });
+    sel.value = current;
+  }
+
   function populateVoiceSelect() {
     const sel = $("setElevenVoice");
     sel.innerHTML = "";
@@ -2114,8 +2334,13 @@
     $("setCity").value = state.settings.defaultCity;
     $("setTheme").value = state.settings.theme;
     $("setProvider").value = state.settings.provider;
-    $("setGeminiModel").value = state.settings.geminiModel;
+    populateGeminiModelSelect();
     $("setGeminiKey").value = state.settings.geminiKey;
+    const gmNote = $("geminiModelNote");
+    if (gmNote && geminiModelLastDiag) {
+      gmNote.textContent = geminiModelLastDiag;
+      gmNote.style.color = geminiModelLastDiag.startsWith("✓") ? "#34d399" : "#f87171";
+    }
     $("setOpenAiUrl").value = state.settings.openAiUrl;
     $("setOpenAiModel").value = state.settings.openAiModel;
     $("setOpenAiKey").value = state.settings.openAiKey;
@@ -2165,8 +2390,40 @@
     };
     $("setTheme").onchange = (e) => update("theme", e.target.value);
     $("setProvider").onchange = (e) => update("provider", e.target.value);
-    $("setGeminiModel").onchange = (e) => update("geminiModel", e.target.value.trim() || "gemini-2.5-flash");
-    $("setGeminiKey").onchange = (e) => update("geminiKey", e.target.value.trim());
+    $("setGeminiModel").onchange = (e) => update("geminiModel", e.target.value.trim() || DEFAULT_GEMINI_MODEL);
+    $("setGeminiKey").onchange = (e) => {
+      cachedLiveGeminiModels = [];
+      update("geminiKey", e.target.value.trim());
+    };
+    const loadGmBtn = $("loadGeminiModelsBtn");
+    if (loadGmBtn) {
+      loadGmBtn.onclick = async () => {
+        state.settings.geminiKey = $("setGeminiKey").value.trim();
+        saveState();
+        const note = $("geminiModelNote");
+        if (!state.settings.geminiKey) {
+          if (note) { note.style.color = "#f87171"; note.textContent = "Paste your Gemini API key first."; }
+          return;
+        }
+        if (note) { note.style.color = ""; note.textContent = "Loading live Gemini models for your key…"; }
+        try {
+          const list = await fetchLiveGeminiModels();
+          if (list.length) {
+            if (!list.includes(state.settings.geminiModel)) {
+              state.settings.geminiModel = list[0];
+              saveState();
+            }
+            geminiModelLastDiag = `✓ Loaded ${list.length} live Gemini models · Active: ${state.settings.geminiModel}`;
+            syncSettingsUI();
+          } else if (note) {
+            note.textContent = "No chat models returned for this key.";
+          }
+        } catch (err) {
+          geminiModelLastDiag = `Model load failed: ${err.message}`;
+          if (note) { note.style.color = "#f87171"; note.textContent = geminiModelLastDiag; }
+        }
+      };
+    }
     $("setOpenAiUrl").onchange = (e) => update("openAiUrl", e.target.value.trim());
     $("setOpenAiModel").onchange = (e) => update("openAiModel", e.target.value.trim());
     $("setOpenAiKey").onchange = (e) => update("openAiKey", e.target.value.trim());

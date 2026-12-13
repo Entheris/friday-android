@@ -186,11 +186,20 @@ public struct FridayNoteItem: Codable, Sendable, Identifiable, Equatable {
 }
 
 public struct FridaySettings: Codable, Sendable, Equatable {
+    public static let defaultGeminiModel = "gemini-flash-latest"
+    public static let legacyRetiredGeminiModels: Set<String> = [
+        "gemini-2.5-flash",
+        "models/gemini-2.5-flash",
+        "gemini-1.5-flash",
+        "gemini-1.5-pro",
+        "gemini-1.0-pro",
+    ]
+
     public var userNickname: String = "boss"
     public var defaultCity: String = "Bacolod City"
     public var useDeviceLocationForWeather: Bool = true
     public var provider: FridayAiProvider = .gemini
-    public var geminiModel: String = "gemini-2.5-flash"
+    public var geminiModel: String = FridaySettings.defaultGeminiModel
     public var openAiBaseUrl: String = "https://api.openai.com/v1"
     public var openAiModel: String = "gpt-4o-mini"
     public var voiceEngine: FridayVoiceEngine = .elevenLabs
@@ -210,7 +219,13 @@ public struct FridaySettings: Codable, Sendable, Equatable {
         defaultCity = try c.decodeIfPresent(String.self, forKey: .defaultCity) ?? "Bacolod City"
         useDeviceLocationForWeather = try c.decodeIfPresent(Bool.self, forKey: .useDeviceLocationForWeather) ?? true
         provider = try c.decodeIfPresent(FridayAiProvider.self, forKey: .provider) ?? .gemini
-        geminiModel = try c.decodeIfPresent(String.self, forKey: .geminiModel) ?? "gemini-2.5-flash"
+        let decodedModel = (try c.decodeIfPresent(String.self, forKey: .geminiModel) ?? Self.defaultGeminiModel)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if decodedModel.isEmpty || Self.legacyRetiredGeminiModels.contains(decodedModel.lowercased()) {
+            geminiModel = Self.defaultGeminiModel
+        } else {
+            geminiModel = decodedModel.replacingOccurrences(of: #"^models/"#, with: "", options: .regularExpression)
+        }
         openAiBaseUrl = try c.decodeIfPresent(String.self, forKey: .openAiBaseUrl) ?? "https://api.openai.com/v1"
         openAiModel = try c.decodeIfPresent(String.self, forKey: .openAiModel) ?? "gpt-4o-mini"
         voiceEngine = try c.decodeIfPresent(FridayVoiceEngine.self, forKey: .voiceEngine) ?? .elevenLabs
