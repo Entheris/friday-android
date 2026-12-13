@@ -356,7 +356,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.9.0-alpha.1")
+                    LabeledContent("Version", value: "1.9.1-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

@@ -114,6 +114,7 @@ fun SettingsDiagnosticsScreen(
                             ThemePreset.LIQUID_TITANIUM -> Color(0xFFE2E8F0)
                             ThemePreset.CRIMSON_TECH -> Color(0xFFFB7185)
                             ThemePreset.EMERALD_MATRIX -> Color(0xFF34D399)
+                            ThemePreset.CYBER_PINK -> Color(0xFFF472B6)
                         }
                         FilterChip(
                             selected = uiState.settings.themePreset == preset,

@@ -2,6 +2,10 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.1-alpha.1] — New Cyber Pink HUD Variant (Android, Native iOS & iOS Safari Web App)
+- **Added `Cyber Pink` (Velvet Plum & Neon Rose) HUD Theme across all platforms:**
+  - OLED midnight plum-obsidian backdrop (`#0A040A`–`#1A0A1E`), luminous neon rose primary (`#F472B6`), electric orchid secondary (`#E879F9`), sakura pearl highlights (`#FCE7F3`), frosted rose-glass cards, and matching Living Neural Core plasma filaments across Android (`ThemePreset.CYBER_PINK`), Native SwiftUI iOS (`FridayThemePreset.cyberPink`), and iPhone Safari Web App (`cyberPink`).
+
 ## [1.9.0-alpha.1] — Permission-Gated Local Weather on Open (Android, Native iOS & iOS Safari Web App)
 
 ### Automatic Current-Location Weather on Launch (Strictly Opt-In / Permission-Gated)

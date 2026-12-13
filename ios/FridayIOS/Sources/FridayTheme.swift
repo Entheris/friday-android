@@ -86,6 +86,20 @@ struct FridayPalette {
                 listenCyan: Color(red: 0.133, green: 0.827, blue: 0.933),
                 danger: Color(red: 0.973, green: 0.443, blue: 0.443)
             )
+        case .cyberPink:
+            return FridayPalette(
+                backgroundTop: Color(red: 0.043, green: 0.016, blue: 0.047),     // #0B040C
+                backgroundBottom: Color(red: 0.102, green: 0.039, blue: 0.118),  // #1A0A1E
+                surfaceCard: Color(red: 0.133, green: 0.055, blue: 0.153).opacity(0.86),
+                surfaceBorder: Color(red: 0.957, green: 0.447, blue: 0.714).opacity(0.32),
+                primary: Color(red: 0.957, green: 0.447, blue: 0.714),           // #F472B6
+                secondary: Color(red: 0.910, green: 0.475, blue: 0.976),         // #E879F9
+                textPrimary: Color(red: 0.992, green: 0.949, blue: 0.973),       // #FDF2F8
+                textMuted: Color(red: 0.769, green: 0.608, blue: 0.710),         // #C49BB5
+                listenGreen: Color(red: 0.063, green: 0.725, blue: 0.506),
+                listenCyan: Color(red: 0.133, green: 0.827, blue: 0.933),
+                danger: Color(red: 0.99, green: 0.35, blue: 0.45)
+            )
         }
     }
 }

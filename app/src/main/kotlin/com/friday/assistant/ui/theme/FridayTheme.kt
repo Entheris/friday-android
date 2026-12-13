@@ -110,6 +110,22 @@ private fun paletteFor(preset: ThemePreset): FridayPalette = when (preset) {
         glassBorder = Color(0x5534D399),
         ambientGlow = Color(0xFF059669),
     )
+
+    ThemePreset.CYBER_PINK -> FridayPalette(
+        voidBlack = Color(0xFF0A040A),
+        hudSurface = Color(0xFF150915),
+        hudCard = Color(0xFF200E21),
+        hudElevated = Color(0xFF2E1430),
+        hudBorder = Color(0xFF4A204B),
+        accent = Color(0xFFF472B6),
+        accentSecondary = Color(0xFFE879F9),
+        accentSoft = Color(0xFFFCE7F3),
+        accentDim = Color(0xFF3A1436),
+        onAccent = Color(0xFF1A0416),
+        glassFill = Color(0xCC1E0C1F),
+        glassBorder = Color(0x55F472B6),
+        ambientGlow = Color(0xFFEC4899),
+    )
 }
 
 /**

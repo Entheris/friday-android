@@ -15,6 +15,7 @@
     liquidTitanium: { primary: "#D9E2EC", secondary: "#93C5FD" },
     crimsonTech: { primary: "#FB7185", secondary: "#FBBF24" },
     emeraldMatrix: { primary: "#34D399", secondary: "#22D3EE" },
+    cyberPink: { primary: "#F472B6", secondary: "#E879F9" },
   };
 
   function defaultState() {

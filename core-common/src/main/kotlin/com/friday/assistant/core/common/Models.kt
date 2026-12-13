@@ -156,6 +156,7 @@ enum class ThemePreset(val label: String, val subtitle: String) {
     LIQUID_TITANIUM("Liquid Titanium", "Stealth Monochrome Glass"),
     CRIMSON_TECH("Crimson Tech", "Onyx & Scarlet HUD"),
     EMERALD_MATRIX("Emerald Matrix", "Deep Black & Neon Teal"),
+    CYBER_PINK("Cyber Pink", "Velvet Plum & Neon Rose"),
 }
 
 @Serializable

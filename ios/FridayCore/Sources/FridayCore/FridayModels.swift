@@ -6,6 +6,7 @@ public enum FridayThemePreset: String, Codable, CaseIterable, Sendable, Identifi
     case liquidTitanium = "LIQUID_TITANIUM"
     case crimsonTech = "CRIMSON_TECH"
     case emeraldMatrix = "EMERALD_MATRIX"
+    case cyberPink = "CYBER_PINK"
 
     public var id: String { rawValue }
 
@@ -16,6 +17,7 @@ public enum FridayThemePreset: String, Codable, CaseIterable, Sendable, Identifi
         case .liquidTitanium: return "Liquid Titanium"
         case .crimsonTech: return "Crimson Tech"
         case .emeraldMatrix: return "Emerald Matrix"
+        case .cyberPink: return "Cyber Pink"
         }
     }
 }

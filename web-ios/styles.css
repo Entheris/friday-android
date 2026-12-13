@@ -57,6 +57,17 @@ html[data-theme="emeraldMatrix"] {
   --muted: #93c4b3;
 }
 
+html[data-theme="cyberPink"] {
+  --bg-top: #0b040c;
+  --bg-bottom: #1a0a1e;
+  --card-bg: rgba(34, 14, 39, 0.86);
+  --card-border: rgba(244, 114, 182, 0.32);
+  --primary: #f472b6;
+  --secondary: #e879f9;
+  --text: #fdf2f8;
+  --muted: #c49bb5;
+}
+
 * {
   box-sizing: border-box;
   -webkit-tap-highlight-color: transparent;
