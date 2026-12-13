@@ -64,5 +64,13 @@ Select your iPhone in Xcode, pick your free Personal Team under **Signing & Capa
 | **Voice Input & Foreground `"Hey FRIDAY"`** | Continuous SODA + Owner Voice Lock | Apple `SFSpeechRecognizer` (foreground) | Web Speech API (browser-dependent) |
 | **System-Wide Screen Share / Flashlight / Assistant** | Yes | Not permitted by iOS sandbox | Not permitted by iOS sandbox |
 
+## How iOS App Permissions Work (Spotify, Discord, YouTube & Shortcuts)
+
+Unlike Android, iOS does **not** have a single "Allow access to all apps" toggle. Instead, iPhone grants permissions in three simple ways:
+
+1. **Microphone & Speech Recognition:** Approve the iOS popup the first time you tap the Living Neural Core (or tap **Control Center → Open iPhone Settings → FRIDAY**).
+2. **Opening Other Apps (Spotify, Discord, Instagram, YouTube, Maps, etc.):** FRIDAY registers 30+ app URL schemes in `Info.plist`. The first time you say `"Play Multo on Spotify"` or `"Open Discord"` (or tap **Control Center → Test Spotify Handoff**), iOS pops up `"FRIDAY" wants to open "Spotify"` — tap **Open** once and iOS remembers it.
+3. **Anything Else via Apple Shortcuts ("Do Anything on iPhone"):** Apple's sandbox prevents any third-party app from directly toggling iOS alarms, flashlight, Wi-Fi, or background playback controls — so FRIDAY supports **`Run shortcut <Shortcut Name>`** (`shortcuts://run-shortcut?name=...`). Create any shortcut in Apple's built-in **Shortcuts** app (for example, auto-playing a Spotify playlist or toggling Focus Mode) and FRIDAY can trigger it by voice or chat.
+
 ## Privacy Note
 Zero API keys are embedded in any Android APK, iOS IPA, or Web App bundle. Paste your own Gemini, OpenAI-compatible, or ElevenLabs keys inside **Control Center / Settings** — they stay strictly on your device.

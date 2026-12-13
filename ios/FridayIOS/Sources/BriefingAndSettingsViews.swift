@@ -100,11 +100,28 @@ struct BriefingSheetView: View {
 
 struct ControlCenterSheetView: View {
     @ObservedObject var vm: FridayViewModel
+    @ObservedObject var voice: VoiceAndWakeManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var geminiKeyInput = ""
     @State private var openAiKeyInput = ""
     @State private var elevenKeyInput = ""
+    @State private var saveFeedback = ""
+
+    private func flushPendingKeys() {
+        if !geminiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveFeedback = "Gemini: " + vm.saveSecret(geminiKeyInput, for: .geminiApiKey)
+            geminiKeyInput = ""
+        }
+        if !openAiKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveFeedback = "OpenAI: " + vm.saveSecret(openAiKeyInput, for: .openAiApiKey)
+            openAiKeyInput = ""
+        }
+        if !elevenKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveFeedback = "ElevenLabs: " + vm.saveSecret(elevenKeyInput, for: .elevenLabsApiKey)
+            elevenKeyInput = ""
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -131,7 +148,7 @@ struct ControlCenterSheetView: View {
                     }
                 }
 
-                Section("AI Engine (iOS Keychain Encrypted)") {
+                Section("AI Engine (Encrypted On-Device Vault)") {
                     Picker("Provider", selection: Binding(
                         get: { vm.settings.provider },
                         set: { val in vm.updateSettings { $0.provider = val } }
@@ -146,13 +163,19 @@ struct ControlCenterSheetView: View {
                             get: { vm.settings.geminiModel },
                             set: { val in vm.updateSettings { $0.geminiModel = val } }
                         ))
+                        HStack {
+                            Text("Gemini Key Status")
+                            Spacer()
+                            Text(vm.hasSecret(.geminiApiKey) ? "✓ Active" : "Not set")
+                                .font(.caption.bold())
+                                .foregroundColor(vm.hasSecret(.geminiApiKey) ? .green : .orange)
+                        }
                         SecureField(
-                            vm.hasSecret(.geminiApiKey) ? "Gemini Key Saved (paste to replace)" : "Paste Gemini AI Studio Key",
+                            vm.hasSecret(.geminiApiKey) ? "Paste new Gemini key to replace" : "Paste Gemini AI Studio Key",
                             text: $geminiKeyInput
                         )
-                        Button("Save Gemini Key to Keychain") {
-                            vm.saveSecret(geminiKeyInput, for: .geminiApiKey)
-                            geminiKeyInput = ""
+                        Button("Save Gemini Key") {
+                            flushPendingKeys()
                         }
                         .disabled(geminiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
                     } else if vm.settings.provider == .openAiCompatible {
@@ -168,11 +191,16 @@ struct ControlCenterSheetView: View {
                             vm.hasSecret(.openAiApiKey) ? "OpenAI Key Saved (paste to replace)" : "Paste API Key",
                             text: $openAiKeyInput
                         )
-                        Button("Save API Key to Keychain") {
-                            vm.saveSecret(openAiKeyInput, for: .openAiApiKey)
-                            openAiKeyInput = ""
+                        Button("Save API Key") {
+                            flushPendingKeys()
                         }
                         .disabled(openAiKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+
+                    if !saveFeedback.isEmpty {
+                        Text(saveFeedback)
+                            .font(.caption)
+                            .foregroundColor(.green)
                     }
                 }
 
@@ -195,13 +223,19 @@ struct ControlCenterSheetView: View {
                     }
 
                     if vm.settings.voiceEngine == .elevenLabs {
+                        HStack {
+                            Text("ElevenLabs Key Status")
+                            Spacer()
+                            Text(vm.hasSecret(.elevenLabsApiKey) ? "✓ Active" : "Not set")
+                                .font(.caption.bold())
+                                .foregroundColor(vm.hasSecret(.elevenLabsApiKey) ? .green : .orange)
+                        }
                         SecureField(
-                            vm.hasSecret(.elevenLabsApiKey) ? "ElevenLabs Key Saved (paste to replace)" : "Paste ElevenLabs Key",
+                            vm.hasSecret(.elevenLabsApiKey) ? "Paste new ElevenLabs key to replace" : "Paste ElevenLabs Key",
                             text: $elevenKeyInput
                         )
                         Button("Save ElevenLabs Key") {
-                            vm.saveSecret(elevenKeyInput, for: .elevenLabsApiKey)
-                            elevenKeyInput = ""
+                            flushPendingKeys()
                         }
                         .disabled(elevenKeyInput.trimmingCharacters(in: .whitespaces).isEmpty)
 
@@ -221,6 +255,7 @@ struct ControlCenterSheetView: View {
                         }
 
                         Button("Load Voices From My ElevenLabs Account") {
+                            flushPendingKeys()
                             vm.fetchElevenLabsVoices()
                         }
 
@@ -232,7 +267,26 @@ struct ControlCenterSheetView: View {
                     }
 
                     Button("Test Voice Output") {
-                        vm.previewVoice()
+                        flushPendingKeys()
+                        vm.previewVoice(allowFallback: false)
+                    }
+
+                    if !voice.lastVoiceDiagnostics.isEmpty {
+                        Text(voice.lastVoiceDiagnostics)
+                            .font(.caption)
+                            .foregroundColor(voice.lastVoiceDiagnostics.contains("failed") || voice.lastVoiceDiagnostics.contains("error") ? .red : .cyan)
+                    }
+                }
+
+                Section("iPhone Permissions, Spotify & Apple Shortcuts") {
+                    Text("iOS grants app access automatically via a one-time \"Open\" popup when FRIDAY launches Spotify, Discord, YouTube, Instagram, Maps, etc. For any extra iPhone automation, say \"Run shortcut <Name>\".")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Button("Open iPhone Settings → FRIDAY (Mic & Speech)") {
+                        vm.openAppPermissionsSettings()
+                    }
+                    Button("Test Spotify Handoff (Approve 1-Time iOS Prompt)") {
+                        vm.testOpenSpotify()
                     }
                 }
 
@@ -292,17 +346,23 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.8.8-alpha.1")
+                    LabeledContent("Version", value: "1.8.9-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
-                    LabeledContent("Privacy", value: "Local Keychain · Zero embedded keys")
+                    LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }
             }
             .navigationTitle("Control Center")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                    Button("Done") {
+                        flushPendingKeys()
+                        dismiss()
+                    }
                 }
+            }
+            .onDisappear {
+                flushPendingKeys()
             }
         }
         .preferredColorScheme(.dark)

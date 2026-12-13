@@ -27,6 +27,35 @@
 		<string>spotify</string>
 		<string>youtubemusic</string>
 		<string>music</string>
+		<string>youtube</string>
+		<string>discord</string>
+		<string>instagram</string>
+		<string>fb-messenger</string>
+		<string>fb</string>
+		<string>whatsapp</string>
+		<string>tg</string>
+		<string>twitter</string>
+		<string>snssdk1233</string>
+		<string>viber</string>
+		<string>twitch</string>
+		<string>nflx</string>
+		<string>reddit</string>
+		<string>snapchat</string>
+		<string>googlegmail</string>
+		<string>comgooglemaps</string>
+		<string>maps</string>
+		<string>googlechrome</string>
+		<string>calshow</string>
+		<string>mobilenotes</string>
+		<string>photos-redirect</string>
+		<string>shortcuts</string>
+		<string>clock-alarm</string>
+		<string>sms</string>
+		<string>tel</string>
+		<string>mailto</string>
+		<string>facetime</string>
+		<string>soundcloud</string>
+		<string>barcelona</string>
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>

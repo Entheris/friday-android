@@ -72,6 +72,13 @@ final class FridayViewModel: ObservableObject {
                 self.voice.startActiveCommand(playWakeChime: false)
             }
         }
+        voice.onSpeakingFinished = { [weak self] in
+            guard let self else { return }
+            if self.assistantState == .speaking || self.assistantState == .listening {
+                self.assistantState = .idle
+                self.statusLine = "Standing by"
+            }
+        }
     }
 
     private func bootstrap() async {
@@ -236,9 +243,11 @@ final class FridayViewModel: ObservableObject {
         persist()
     }
 
-    func saveSecret(_ value: String, for key: FridaySecretKey) {
-        vault.set(value, for: key)
+    @discardableResult
+    func saveSecret(_ value: String, for key: FridaySecretKey) -> String {
+        let msg = vault.set(value, for: key)
         objectWillChange.send()
+        return msg
     }
 
     func hasSecret(_ key: FridaySecretKey) -> Bool {
@@ -264,12 +273,25 @@ final class FridayViewModel: ObservableObject {
         }
     }
 
-    func previewVoice() {
+    func previewVoice(allowFallback: Bool = false) {
         voice.speak(
             text: "All systems online, \(settings.userNickname). FRIDAY iOS is ready whenever you need me.",
             settings: settings,
-            elevenLabsKey: vault.get(.elevenLabsApiKey)
+            elevenLabsKey: vault.get(.elevenLabsApiKey),
+            allowFallbackToApple: allowFallback
         )
+    }
+
+    func openAppPermissionsSettings() {
+        if let url = URL(string: UIApplication.openSettingsURLString) {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+    }
+
+    func testOpenSpotify() {
+        if let appUrl = URL(string: "spotify://") {
+            openExternalURL(appUrl, fallback: URL(string: "https://open.spotify.com"))
+        }
     }
 
     func toggleNoteDone(_ note: FridayNoteItem) {
@@ -314,10 +336,16 @@ final class FridayViewModel: ObservableObject {
     }
 
     private func openExternalURL(_ primary: URL, fallback: URL?) {
-        UIApplication.shared.open(primary, options: [:]) { success in
-            if !success, let fallback {
-                UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+        if UIApplication.shared.canOpenURL(primary) {
+            UIApplication.shared.open(primary, options: [:]) { success in
+                if !success, let fallback {
+                    UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+                }
             }
+        } else if let fallback {
+            UIApplication.shared.open(fallback, options: [:], completionHandler: nil)
+        } else {
+            UIApplication.shared.open(primary, options: [:], completionHandler: nil)
         }
     }
 }

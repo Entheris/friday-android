@@ -234,6 +234,8 @@ public struct FridayActionEffect: Sendable, Equatable {
 
 public enum FridayToolName {
     public static let playMusic = "play_music"
+    public static let openApp = "open_app"
+    public static let runShortcut = "run_shortcut"
     public static let getWeather = "get_weather"
     public static let valorantEsports = "valorant_esports"
     public static let gamingCommunity = "gaming_community"

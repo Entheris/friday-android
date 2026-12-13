@@ -199,8 +199,9 @@ public actor FridayBrain {
                     ])
                 }
 
-                // Direct-action single-round fast-finish for instant music/note actions
-                if calls.count == 1 && calls[0].name == FridayToolName.playMusic, let summary = gatheredEvidence.last?.1 {
+                // Direct-action single-round fast-finish for instant music/app/shortcut actions
+                let directFastTools: Set<String> = [FridayToolName.playMusic, FridayToolName.openApp, FridayToolName.runShortcut]
+                if calls.count == 1 && directFastTools.contains(calls[0].name), let summary = gatheredEvidence.last?.1 {
                     return FridayBrainResponse(
                         message: FridayChatMessage(sessionId: sessionId, role: .assistant, content: summary, toolTrace: traces, modelUsed: "gemini/\(model)+fast"),
                         effect: effect
@@ -261,6 +262,9 @@ public actor FridayBrain {
         for msg in history.suffix(8) where !msg.isError && !msg.content.isEmpty {
             let role = msg.role == .user ? "user" : "model"
             if contents.isEmpty && role != "user" { continue }
+            if let prevRole = contents.last?["role"] as? String, prevRole == role {
+                contents.removeLast()
+            }
             contents.append(["role": role, "parts": [["text": msg.content]]])
         }
         if let lastRole = contents.last?["role"] as? String, lastRole == "user" {
@@ -385,18 +389,44 @@ public actor FridayBrain {
             let query = (arguments["query"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !query.isEmpty else { return ("Tell me what song or artist you want to play.", FridayActionEffect()) }
             if let resolved = await integrations.resolveSpotifyTrack(query: query) {
-                let appUrl = URL(string: "spotify:track:\(resolved.trackId):play")
+                // iOS Spotify uses `spotify:track:<id>` (WITHOUT Android's `:play` suffix) + Universal Link fallback
+                let appUrl = URL(string: "spotify:track:\(resolved.trackId)")
                 let webUrl = URL(string: "https://open.spotify.com/track/\(resolved.trackId)")
                 let byPart = resolved.artist.isEmpty ? "" : " by \(resolved.artist)"
                 return (
-                    "Now playing \"\(resolved.title)\"\(byPart) on Spotify.",
+                    "Opening \"\(resolved.title)\"\(byPart) in Spotify.",
                     FridayActionEffect(openURL: appUrl, fallbackURL: webUrl, skipAutoSpeak: true)
                 )
             }
             let enc = query.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? query
             return (
-                "Opening Spotify for \"\(query)\".",
+                "Opening Spotify search for \"\(query)\".",
                 FridayActionEffect(openURL: URL(string: "spotify:search:\(enc)"), fallbackURL: URL(string: "https://open.spotify.com/search/\(enc)"), skipAutoSpeak: true)
+            )
+
+        case FridayToolName.openApp:
+            let appName = (arguments["app_name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !appName.isEmpty else { return ("Tell me which app you want to open.", FridayActionEffect()) }
+            if let target = Self.resolveIosAppURL(appName: appName) {
+                return (
+                    "Opening \(target.displayName).",
+                    FridayActionEffect(openURL: target.appURL, fallbackURL: target.webURL, skipAutoSpeak: true)
+                )
+            }
+            return ("I don't have an iOS URL scheme registered for \"\(appName)\" yet. You can create a 1-action Apple Shortcut named \"Open \(appName)\" and say \"Run shortcut Open \(appName)\" so FRIDAY can launch any app on your iPhone.", FridayActionEffect())
+
+        case FridayToolName.runShortcut:
+            let scName = (arguments["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !scName.isEmpty else { return ("Tell me the name of the Apple Shortcut to run.", FridayActionEffect()) }
+            let encoded = scName.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? scName
+            var urlStr = "shortcuts://run-shortcut?name=\(encoded)"
+            if let input = arguments["input"]?.trimmingCharacters(in: .whitespacesAndNewlines), !input.isEmpty,
+               let encIn = input.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                urlStr += "&input=text&text=\(encIn)"
+            }
+            return (
+                "Running Apple Shortcut \"\(scName)\".",
+                FridayActionEffect(openURL: URL(string: urlStr), fallbackURL: URL(string: "shortcuts://"), skipAutoSpeak: true)
             )
 
         case FridayToolName.getWeather:
@@ -477,7 +507,9 @@ public actor FridayBrain {
         [
             ["name": FridayToolName.valorantEsports, "description": "Fetch real-time LIVE ongoing Valorant matches (exact active map & round score), upcoming schedule, recent results, and live patch version.", "parameters": ["type": "OBJECT", "properties": ["team": ["type": "STRING", "description": "Optional team or matchup filter, e.g. ENVY vs LOUD"]]]],
             ["name": FridayToolName.getWeather, "description": "Fetch live current weather and high/low for any city.", "parameters": ["type": "OBJECT", "properties": ["city": ["type": "STRING", "description": "City name (defaults to Bacolod City)"]]]],
-            ["name": FridayToolName.playMusic, "description": "Play a song or artist directly on Spotify.", "parameters": ["type": "OBJECT", "properties": ["query": ["type": "STRING", "description": "Song title and optional artist"]], "required": ["query"]]],
+            ["name": FridayToolName.playMusic, "description": "Open a song or artist in Spotify on iPhone.", "parameters": ["type": "OBJECT", "properties": ["query": ["type": "STRING", "description": "Song title and optional artist"]], "required": ["query"]]],
+            ["name": FridayToolName.openApp, "description": "Open an installed iOS app on iPhone (Spotify, Discord, YouTube, Instagram, Messenger, WhatsApp, Gmail, Maps, Twitch, Netflix, Notes, Calendar, Settings, Shortcuts, etc.).", "parameters": ["type": "OBJECT", "properties": ["app_name": ["type": "STRING", "description": "Name of the app to open"]], "required": ["app_name"]]],
+            ["name": FridayToolName.runShortcut, "description": "Run an Apple Shortcut by name on iPhone to automate device controls or other apps.", "parameters": ["type": "OBJECT", "properties": ["name": ["type": "STRING", "description": "Exact Apple Shortcut name"], "input": ["type": "STRING", "description": "Optional text input"]], "required": ["name"]]],
             ["name": FridayToolName.musicCharts, "description": "Fetch live Spotify Daily Top Songs for Philippines or Global.", "parameters": ["type": "OBJECT", "properties": ["country": ["type": "STRING", "description": "philippines or global"], "limit": ["type": "STRING", "description": "Number of songs (default 10)"]]]],
             ["name": FridayToolName.gamingCommunity, "description": "Fetch active free PC game giveaways and gaming drops."],
             ["name": FridayToolName.webResearch, "description": "Search live Philippines, Bacolod, and global news headlines.", "parameters": ["type": "OBJECT", "properties": ["query": ["type": "STRING", "description": "Search topic"]], "required": ["query"]]],
@@ -490,7 +522,9 @@ public actor FridayBrain {
 
     private func friendlyCue(for tool: String, nick: String) -> String {
         switch tool {
-        case FridayToolName.playMusic: return "Queuing track on Spotify…"
+        case FridayToolName.playMusic: return "Opening track on Spotify…"
+        case FridayToolName.openApp: return "Launching app…"
+        case FridayToolName.runShortcut: return "Running Apple Shortcut…"
         case FridayToolName.valorantEsports: return "Checking live Valorant scores & maps…"
         case FridayToolName.getWeather: return "Checking live forecast…"
         case FridayToolName.musicCharts: return "Pulling live Spotify charts…"
@@ -499,9 +533,55 @@ public actor FridayBrain {
         default: return "On it, \(nick.isEmpty ? "boss" : nick)…"
         }
     }
+
+    public static func resolveIosAppURL(appName: String) -> (displayName: String, appURL: URL, webURL: URL?)? {
+        let key = appName.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let catalog: [(aliases: [String], name: String, scheme: String, web: String?)] = [
+            (["spotify"], "Spotify", "spotify://", "https://open.spotify.com"),
+            (["apple music", "music"], "Apple Music", "music://", "https://music.apple.com"),
+            (["youtube music", "yt music"], "YouTube Music", "youtubemusic://", "https://music.youtube.com"),
+            (["youtube", "yt"], "YouTube", "youtube://", "https://youtube.com"),
+            (["discord"], "Discord", "discord://", "https://discord.com/app"),
+            (["instagram", "ig"], "Instagram", "instagram://app", "https://instagram.com"),
+            (["messenger", "fb messenger"], "Messenger", "fb-messenger://", "https://messenger.com"),
+            (["facebook", "fb"], "Facebook", "fb://", "https://facebook.com"),
+            (["whatsapp"], "WhatsApp", "whatsapp://", "https://web.whatsapp.com"),
+            (["telegram", "tg"], "Telegram", "tg://", "https://web.telegram.org"),
+            (["twitter", "x"], "X", "twitter://", "https://x.com"),
+            (["tiktok"], "TikTok", "snssdk1233://", "https://tiktok.com"),
+            (["viber"], "Viber", "viber://", nil),
+            (["twitch"], "Twitch", "twitch://", "https://twitch.tv"),
+            (["netflix"], "Netflix", "nflx://", "https://netflix.com"),
+            (["reddit"], "Reddit", "reddit://", "https://reddit.com"),
+            (["snapchat", "snap"], "Snapchat", "snapchat://", nil),
+            (["threads"], "Threads", "barcelona://", "https://threads.net"),
+            (["soundcloud"], "SoundCloud", "soundcloud://", "https://soundcloud.com"),
+            (["gmail"], "Gmail", "googlegmail://", "https://mail.google.com"),
+            (["mail", "apple mail"], "Mail", "mailto:", nil),
+            (["messages", "imessage", "sms"], "Messages", "sms:", nil),
+            (["phone"], "Phone", "tel:", nil),
+            (["facetime"], "FaceTime", "facetime://", nil),
+            (["google maps", "gmaps"], "Google Maps", "comgooglemaps://", "https://maps.google.com"),
+            (["maps", "apple maps"], "Apple Maps", "maps://", nil),
+            (["chrome", "google chrome"], "Chrome", "googlechrome://", nil),
+            (["calendar"], "Calendar", "calshow://", nil),
+            (["notes", "apple notes"], "Notes", "mobilenotes://", nil),
+            (["photos"], "Photos", "photos-redirect://", nil),
+            (["clock", "alarm", "timer"], "Clock", "clock-alarm://", nil),
+            (["shortcuts", "apple shortcuts"], "Shortcuts", "shortcuts://", nil),
+        ]
+        for entry in catalog {
+            if entry.aliases.contains(key) || entry.aliases.contains(where: { key.contains($0) && $0.count >= 4 }) {
+                if let appUrl = URL(string: entry.scheme) {
+                    return (entry.name, appUrl, entry.web.flatMap { URL(string: $0) })
+                }
+            }
+        }
+        return nil
+    }
 }
 
-/// Pure-Swift ElevenLabs Neural Speech client (`mp3_44100_128`, Free + Paid tiers).
+/// Pure-Swift ElevenLabs Neural Speech client (`mp3_44100_128`, Free + Paid tiers) with detailed error diagnostics and model fallback.
 public struct ElevenLabsClient: Sendable {
     public init() {}
 
@@ -509,25 +589,57 @@ public struct ElevenLabsClient: Sendable {
         let clean = Self.sanitizeForSpeech(text)
         guard !clean.isEmpty else { throw NSError(domain: "ElevenLabs", code: 400, userInfo: [NSLocalizedDescriptionKey: "Empty text"]) }
         let vid = voiceId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Xb7hH8MSUJpSbSDYk0k2" : voiceId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(vid)?output_format=mp3_44100_128") else {
+        let modelsToTry = modelId == "eleven_multilingual_v2" ? [modelId] : [modelId, "eleven_multilingual_v2"]
+        var lastError: Error?
+
+        for model in modelsToTry {
+            do {
+                return try await requestMp3(cleanText: clean, apiKey: apiKey, voiceId: vid, modelId: model)
+            } catch {
+                lastError = error
+                let code = (error as NSError).code
+                // Retry fallback model only on 400/404/422 model/voice errors; stop immediately on 401 auth errors
+                if code == 401 || code == 403 { throw error }
+            }
+        }
+        throw lastError ?? NSError(domain: "ElevenLabs", code: -1, userInfo: [NSLocalizedDescriptionKey: "ElevenLabs synthesis failed."])
+    }
+
+    private func requestMp3(cleanText: String, apiKey: String, voiceId: String, modelId: String) async throws -> Data {
+        guard let url = URL(string: "https://api.elevenlabs.io/v1/text-to-speech/\(voiceId)?output_format=mp3_44100_128") else {
             throw URLError(.badURL)
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
+        req.timeoutInterval = 20
         req.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "xi-api-key")
         req.setValue("audio/mpeg", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "text": clean,
+            "text": cleanText,
             "model_id": modelId,
             "voice_settings": ["stability": 0.48, "similarity_boost": 0.78, "style": 0.18, "use_speaker_boost": true],
         ])
         let (data, resp) = try await URLSession.shared.data(for: req)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200...299).contains(code), data.count > 128 else {
-            throw NSError(domain: "ElevenLabs", code: code, userInfo: [NSLocalizedDescriptionKey: "ElevenLabs HTTP \(code)"])
+            let detail = Self.extractErrorDetail(from: data, statusCode: code)
+            throw NSError(domain: "ElevenLabs", code: code, userInfo: [NSLocalizedDescriptionKey: detail])
         }
         return data
+    }
+
+    private static func extractErrorDetail(from data: Data, statusCode: Int) -> String {
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let d = root["detail"] as? [String: Any], let msg = d["message"] as? String {
+                return "HTTP \(statusCode): \(msg)"
+            }
+            if let d = root["detail"] as? String {
+                return "HTTP \(statusCode): \(d)"
+            }
+        }
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        return raw.isEmpty ? "HTTP \(statusCode)" : "HTTP \(statusCode): \(String(raw.prefix(140)))"
     }
 
     public func fetchVoices(apiKey: String) async throws -> [ElevenLabsVoiceOption] {

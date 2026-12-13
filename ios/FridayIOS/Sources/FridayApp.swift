@@ -19,7 +19,7 @@ struct FridayIOSApp: App {
                 BriefingSheetView(vm: viewModel)
             }
             .sheet(isPresented: $showSettings) {
-                ControlCenterSheetView(vm: viewModel)
+                ControlCenterSheetView(vm: viewModel, voice: viewModel.voice)
             }
         }
     }

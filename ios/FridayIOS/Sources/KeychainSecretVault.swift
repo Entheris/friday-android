@@ -7,15 +7,32 @@ enum FridaySecretKey: String, CaseIterable {
     case elevenLabsApiKey = "elevenlabs_api_key"
 }
 
-/// Hardware-backed iOS Keychain vault for user-supplied BYOK keys.
-/// Zero keys are ever compiled into the app binary or stored in plaintext.
+/// Hardware-backed iOS Keychain vault for user-supplied BYOK keys, with automatic
+/// app-sandboxed file-protection fallback when free Apple ID sideloads (Sideloadly/AltStore)
+/// return `errSecMissingEntitlement (-34018)`.
+/// Zero keys are ever compiled into the binary or backed up to iCloud.
 final class KeychainSecretVault: @unchecked Sendable {
     static let shared = KeychainSecretVault()
     private let service = "com.friday.assistant.ios.vault"
+    private let lock = NSLock()
+    private let fallbackURL: URL
 
-    private init() {}
+    private init() {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let folder = dir.appendingPathComponent("FridayAssistant", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var target = folder.appendingPathComponent(".friday_secrets.json")
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? target.setResourceValues(values)
+        self.fallbackURL = target
+    }
 
     func get(_ key: FridaySecretKey) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -25,39 +42,94 @@ final class KeychainSecretVault: @unchecked Sendable {
         ]
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess, let data = item as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+        if status == errSecSuccess, let data = item as? Data,
+           let val = String(data: data, encoding: .utf8), !val.isEmpty {
+            return val
+        }
+
+        // Transparent fallback for Sideloadly / unsigned entitlement builds (-34018)
+        let map = loadFallbackMap()
+        if let val = map[key.rawValue], !val.isEmpty {
+            return val
+        }
+        return nil
     }
 
-    func set(_ value: String, for key: FridaySecretKey) {
+    @discardableResult
+    func set(_ value: String, for key: FridaySecretKey) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             delete(key)
-            return
+            return "Cleared"
         }
-        guard let data = trimmed.data(using: .utf8) else { return }
-        delete(key)
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: key.rawValue,
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        SecItemAdd(query as CFDictionary, nil)
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        // Always persist in protected sandbox fallback too if Keychain rejects (-34018)
+        var storedInKeychain = false
+        if let data = trimmed.data(using: .utf8) {
+            let delQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key.rawValue,
+            ]
+            SecItemDelete(delQuery as CFDictionary)
+
+            let addQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: key.rawValue,
+                kSecValueData as String: data,
+                kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            ]
+            let status = SecItemAdd(addQuery as CFDictionary, nil)
+            storedInKeychain = (status == errSecSuccess)
+        }
+
+        var map = loadFallbackMap()
+        if storedInKeychain {
+            map.removeValue(forKey: key.rawValue)
+            saveFallbackMap(map)
+            return "Saved to iOS Keychain"
+        } else {
+            map[key.rawValue] = trimmed
+            saveFallbackMap(map)
+            return "Saved to protected iOS app vault"
+        }
     }
 
     func delete(_ key: FridaySecretKey) {
+        lock.lock()
+        defer { lock.unlock() }
+
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key.rawValue,
         ]
         SecItemDelete(query as CFDictionary)
+
+        var map = loadFallbackMap()
+        map.removeValue(forKey: key.rawValue)
+        saveFallbackMap(map)
     }
 
     func hasKey(_ key: FridaySecretKey) -> Bool {
         guard let v = get(key) else { return false }
         return !v.isEmpty
+    }
+
+    private func loadFallbackMap() -> [String: String] {
+        guard let data = try? Data(contentsOf: fallbackURL),
+              let decoded = try? JSONDecoder().decode([String: String].self, from: data) else {
+            return [:]
+        }
+        return decoded
+    }
+
+    private func saveFallbackMap(_ map: [String: String]) {
+        guard let data = try? JSONEncoder().encode(map) else { return }
+        try? data.write(to: fallbackURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

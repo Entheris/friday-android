@@ -11,9 +11,11 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
     @Published var liveTranscript = ""
     @Published var amplitude: Float = 0.0
     @Published var permissionBanner: String?
+    @Published var lastVoiceDiagnostics: String = ""
 
     var onCommandCaptured: ((String) -> Void)?
     var onWakeTriggered: ((String) -> Void)?
+    var onSpeakingFinished: (() -> Void)?
 
     private let speechRecognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let audioEngine = AVAudioEngine()
@@ -27,6 +29,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
     private var silenceTimer: Task<Void, Never>?
     private var maxDurationTimer: Task<Void, Never>?
     private var wakeRestartTask: Task<Void, Never>?
+    private var speakTask: Task<Void, Never>?
     private var wakeDesired = false
     private var mode: CaptureMode = .idle
     private var latestPartial = ""
@@ -97,7 +100,6 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
     func startActiveCommand(playWakeChime: Bool) {
         stopSpeaking()
         stopAudioCapture()
-        playChime(twoNote: playWakeChime)
 
         mode = .activeCommand
         isListening = true
@@ -105,6 +107,20 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         liveTranscript = ""
         latestPartial = ""
 
+        // Configure audio session ONCE cleanly before chime + recording to prevent AVAudioEngine conflicts
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(
+                .playAndRecord,
+                mode: .default,
+                options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers]
+            )
+            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            permissionBanner = "Audio session error: \(error.localizedDescription)"
+        }
+
+        playChimeOnActiveSession(twoNote: playWakeChime)
         startRecognitionSession(for: .activeCommand)
 
         maxDurationTimer?.cancel()
@@ -139,18 +155,31 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         }
     }
 
-    // MARK: - Speech Output (ElevenLabs Neural + Apple Speech Fallback)
-    func speak(text: String, settings: FridaySettings, elevenLabsKey: String?) {
+    // MARK: - Speech Output (ElevenLabs Neural via Temp MP3 File + Apple Speech Fallback)
+    func speak(text: String, settings: FridaySettings, elevenLabsKey: String?, allowFallbackToApple: Bool = true) {
         let clean = ElevenLabsClient.sanitizeForSpeech(text)
-        guard !clean.isEmpty else { return }
+        guard !clean.isEmpty else {
+            onSpeakingFinished?()
+            return
+        }
         stopSpeaking()
         pauseWakeForBusyState()
         isSpeaking = true
 
-        if settings.voiceEngine == .elevenLabs,
-           let key = elevenLabsKey?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !key.isEmpty {
-            Task { [weak self] in
+        if settings.voiceEngine == .elevenLabs {
+            let key = (elevenLabsKey ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty {
+                lastVoiceDiagnostics = "ElevenLabs key not saved — using Apple Speech fallback."
+                if allowFallbackToApple {
+                    speakWithAppleSynthesizer(clean)
+                } else {
+                    finishSpeakingState()
+                }
+                return
+            }
+
+            lastVoiceDiagnostics = "Synthesizing ElevenLabs (\(settings.elevenLabsVoiceName))…"
+            speakTask = Task { [weak self] in
                 guard let self else { return }
                 do {
                     let mp3 = try await elevenLabs.synthesize(
@@ -159,17 +188,28 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
                         voiceId: settings.elevenLabsVoiceId,
                         modelId: settings.elevenLabsModelId
                     )
-                    try self.playMp3Data(mp3)
+                    guard !Task.isCancelled else { return }
+                    try self.playMp3ViaTempFile(mp3)
+                    self.lastVoiceDiagnostics = "Playing ElevenLabs (\(settings.elevenLabsVoiceName) · \(mp3.count / 1024) KB)"
                 } catch {
-                    self.speakWithAppleSynthesizer(clean)
+                    guard !Task.isCancelled else { return }
+                    self.lastVoiceDiagnostics = "ElevenLabs failed: \(error.localizedDescription)"
+                    if allowFallbackToApple {
+                        self.speakWithAppleSynthesizer(clean)
+                    } else {
+                        self.finishSpeakingState()
+                    }
                 }
             }
         } else {
+            lastVoiceDiagnostics = "Playing Apple Speech"
             speakWithAppleSynthesizer(clean)
         }
     }
 
     func stopSpeaking() {
+        speakTask?.cancel()
+        speakTask = nil
         audioPlayer?.stop()
         audioPlayer = nil
         if synthesizer.isSpeaking {
@@ -178,15 +218,29 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         isSpeaking = false
     }
 
-    private func playMp3Data(_ data: Data) throws {
+    private func finishSpeakingState() {
+        isSpeaking = false
+        onSpeakingFinished?()
+        resumeWakeIfNeeded()
+    }
+
+    /// Writes ElevenLabs MP3 bytes to a temporary `.mp3` file so iOS AVAudioPlayer
+    /// always detects the MPEG layer-3 container reliably (avoids OSStatus 'typ?' on raw Data).
+    private func playMp3ViaTempFile(_ data: Data) throws {
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playback, mode: .spokenAudio, options: [.duckOthers])
         try session.setActive(true)
-        let player = try AVAudioPlayer(data: data)
+
+        let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("friday_elevenlabs_tts.mp3")
+        try data.write(to: tmpURL, options: .atomic)
+
+        let player = try AVAudioPlayer(contentsOf: tmpURL, fileTypeHint: AVFileType.mp3.rawValue)
         player.delegate = self
-        player.prepareToPlay()
+        player.volume = 1.0
+        guard player.prepareToPlay(), player.play() else {
+            throw NSError(domain: "FridayAudio", code: -1, userInfo: [NSLocalizedDescriptionKey: "iOS AVAudioPlayer refused to start MP3 playback."])
+        }
         self.audioPlayer = player
-        player.play()
     }
 
     private func speakWithAppleSynthesizer(_ text: String) {
@@ -212,6 +266,17 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         mode = .wakeStandby
         isWakeArmed = true
         isListening = false
+
+        do {
+            let audioSession = AVAudioSession.sharedInstance()
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            permissionBanner = "Wake audio session error: \(error.localizedDescription)"
+            stopAudioCapture()
+            return
+        }
+
         startRecognitionSession(for: .wakeStandby)
 
         // Recycle iOS 60-second recognition ceiling seamlessly at 45s
@@ -228,16 +293,12 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
 
     private func startRecognitionSession(for targetMode: CaptureMode) {
         guard let recognizer = speechRecognizer, recognizer.isAvailable else {
-            permissionBanner = "Apple Speech Recognition is currently unavailable on this device."
+            permissionBanner = "Apple Speech Recognition is currently unavailable on this iPhone."
             stopAudioCapture()
             return
         }
 
         do {
-            let audioSession = AVAudioSession.sharedInstance()
-            try audioSession.setCategory(.playAndRecord, mode: .measurement, options: [.defaultToSpeaker, .allowBluetooth])
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
             if recognizer.supportsOnDeviceRecognition {
@@ -245,9 +306,16 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             }
             self.recognitionRequest = request
 
+            audioEngine.reset()
             let inputNode = audioEngine.inputNode
             inputNode.removeTap(onBus: 0)
             let format = inputNode.outputFormat(forBus: 0)
+            guard format.sampleRate > 0 && format.channelCount > 0 else {
+                permissionBanner = "Microphone audio input is busy — tap the core again."
+                stopAudioCapture()
+                return
+            }
+
             inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
                 request.append(buffer)
                 let rms = Self.computeRms(buffer: buffer)
@@ -258,6 +326,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
 
             audioEngine.prepare()
             try audioEngine.start()
+            permissionBanner = nil
 
             recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
                 Task { @MainActor [weak self] in
@@ -277,6 +346,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
                 }
             }
         } catch {
+            permissionBanner = "Mic capture failed: \(error.localizedDescription)"
             stopAudioCapture()
         }
     }
@@ -287,7 +357,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             let match = WakeWordMatcher.extractWakeCommand(from: text)
             if match.matched {
                 stopAudioCapture()
-                playChime(twoNote: true)
+                playChimeOnActiveSession(twoNote: true)
                 onWakeTriggered?(match.command)
             }
         case .activeCommand:
@@ -295,7 +365,6 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             if !cleaned.isEmpty {
                 latestPartial = cleaned
                 liveTranscript = cleaned
-                // Generous 2.2s natural pause tolerance — never cuts off mid-sentence!
                 resetSilenceTimer(delayNs: 2_200_000_000)
             }
             if isFinal {
@@ -322,6 +391,7 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         if !captured.isEmpty {
             onCommandCaptured?(captured)
         } else {
+            onSpeakingFinished?()
             resumeWakeIfNeeded()
         }
     }
@@ -355,14 +425,13 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
         return sqrt(sum / Float(count))
     }
 
-    // MARK: - Synthesized Futuristic Wake Chime (In-Memory PCM WAV)
-    private func playChime(twoNote: Bool) {
+    // MARK: - Synthesized Futuristic Wake Chime (Temp WAV on Active Session)
+    private func playChimeOnActiveSession(twoNote: Bool) {
         let wav = Self.synthesizeChimeWav(twoNote: twoNote)
         do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            try session.setActive(true)
-            let p = try AVAudioPlayer(data: wav)
+            let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("friday_chime.wav")
+            try wav.write(to: tmpURL, options: .atomic)
+            let p = try AVAudioPlayer(contentsOf: tmpURL, fileTypeHint: AVFileType.wav.rawValue)
             p.volume = 0.72
             p.prepareToPlay()
             self.chimePlayer = p
@@ -385,25 +454,21 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
             let env: Double
             if twoNote {
                 if i < split {
-                    freq = 587.33 // D5
-                    let progress = Double(i) / Double(max(1, split))
-                    env = sin(progress * .pi)
+                    freq = 587.33
+                    env = sin((Double(i) / Double(max(1, split))) * .pi)
                 } else {
-                    freq = 880.0 // A5
-                    let progress = Double(i - split) / Double(max(1, count - split))
-                    env = sin(progress * .pi)
+                    freq = 880.0
+                    env = sin((Double(i - split) / Double(max(1, count - split))) * .pi)
                 }
             } else {
                 freq = 880.0
-                let progress = Double(i) / Double(max(1, count))
-                env = sin(progress * .pi)
+                env = sin((Double(i) / Double(max(1, count))) * .pi)
             }
             let sample = (sin(2.0 * .pi * freq * t) * 0.75 + sin(4.0 * .pi * freq * t) * 0.25) * env * 0.42
             var intSample = Int16(max(-32767, min(32767, sample * 32767.0))).littleEndian
             pcm.append(Data(bytes: &intSample, count: 2))
         }
 
-        // Standard 44-byte RIFF PCM WAV header
         var header = Data()
         let dataSize = UInt32(pcm.count)
         let chunkSize = UInt32(36 + pcm.count)
@@ -428,15 +493,20 @@ final class VoiceAndWakeManager: NSObject, ObservableObject {
 extension VoiceAndWakeManager: AVAudioPlayerDelegate, AVSpeechSynthesizerDelegate {
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
         Task { @MainActor [weak self] in
-            self?.isSpeaking = false
-            self?.resumeWakeIfNeeded()
+            self?.finishSpeakingState()
+        }
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        Task { @MainActor [weak self] in
+            self?.lastVoiceDiagnostics = "Audio decode error: \(error?.localizedDescription ?? "unknown")"
+            self?.finishSpeakingState()
         }
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
         Task { @MainActor [weak self] in
-            self?.isSpeaking = false
-            self?.resumeWakeIfNeeded()
+            self?.finishSpeakingState()
         }
     }
 }

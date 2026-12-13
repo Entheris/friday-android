@@ -2,6 +2,18 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.8.9-alpha.1] — Real iPhone 13 Fixes: ElevenLabs MP3 Playback, Sideloadly Keychain Vault Fallback, iOS Spotify URI & 32-App / Apple Shortcuts Launcher
+
+### Real-Device iOS Fixes (Reported on iPhone 13)
+- **Fixed ElevenLabs Neural Voice Playback on iPhone (`VoiceAndWakeManager.swift`, `FridayBrain.swift`, `BriefingAndSettingsViews.swift`):**
+  - Switched iOS MP3 playback from raw `AVAudioPlayer(data:)` (which can fail on iOS hardware with container-hint errors) to writing a temporary `.mp3` file + `AVAudioPlayer(contentsOf:fileTypeHint: AVFileType.mp3.rawValue)` with explicit `.playback` audio session and `play()` verification.
+  - Added automatic `KeychainSecretVault` fallback to app-sandboxed file-protected storage (`completeFileProtectionUntilFirstUserAuthentication`, excluded from iCloud backup) whenever Sideloadly/AltStore free Apple ID installs return `errSecMissingEntitlement (-34018)`, plus automatic key saving on closing Control Center (`onDisappear`) and live status diagnostics (`Playing ElevenLabs (Alice · XX KB)` or exact HTTP error).
+  - Fixed stuck `"SPEAKING"` HUD state by wiring `VoiceAndWakeManager.onSpeakingFinished` back to `FridayViewModel`, and fixed `AVAudioSession` handoff before active voice recording.
+- **Fixed iOS Spotify URI & Added 32-App Launcher + Apple Shortcuts Bridge (`FridayBrain.swift`, `ParsersAndUtilities.swift`, `Info.plist`, `BriefingAndSettingsViews.swift`):**
+  - Replaced Android-only `spotify:track:<id>:play` with iOS-native `spotify:track:<id>` + Universal Link fallback (`https://open.spotify.com/track/<id>`).
+  - Added **`open_app`** (32 registered iOS URL schemes including Spotify, Apple Music, YouTube, Discord, Instagram, Messenger, WhatsApp, Telegram, Gmail, Maps, Twitch, Netflix, Notes, Calendar, Clock, Shortcuts) and **`run_shortcut`** (`shortcuts://run-shortcut?name=...`) plus 1-tap **Open iPhone Settings → FRIDAY** and **Test Spotify Handoff** buttons inside Control Center.
+  - Added `valorant_esports` and `gaming_community` deterministic 0ms local fast-paths to iOS `LocalIntentParser` and expanded `FridayCoreTests` to `7` Swift unit tests.
+
 ## [1.8.8-alpha.1] — Full iOS Support: Native SwiftUI iOS App (`.ipa`), 1-Tap iPhone Safari Web App (PWA) & Separate Repository Download Links
 
 ### Native SwiftUI iOS 16+ App (`ios/FridayCore`, `ios/FridayIOS`, `.github/workflows/ios-ci.yml`)

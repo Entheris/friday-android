@@ -97,4 +97,25 @@ final class FridayCoreTests: XCTestCase {
         let clean = ElevenLabsClient.sanitizeForSpeech("**Hello** `world` https://example.com")
         XCTAssertEqual(clean, "Hello world")
     }
+
+    func testIosAppLauncherShortcutsAndValorantLocalFastPath() {
+        let parser = LocalIntentParser()
+
+        let openSpotify = parser.parse("Can you open Spotify please?")
+        XCTAssertEqual(openSpotify?.toolName, FridayToolName.openApp)
+        XCTAssertEqual(openSpotify?.arguments["app_name"], "Spotify")
+
+        let shortcut = parser.parse("Run shortcut Morning Routine")
+        XCTAssertEqual(shortcut?.toolName, FridayToolName.runShortcut)
+        XCTAssertEqual(shortcut?.arguments["name"], "Morning Routine")
+
+        let val = parser.parse("Valorant live scores")
+        XCTAssertEqual(val?.toolName, FridayToolName.valorantEsports)
+
+        let spotifyTarget = FridayBrain.resolveIosAppURL(appName: "Spotify")
+        XCTAssertEqual(spotifyTarget?.appURL.absoluteString, "spotify://")
+
+        let discordTarget = FridayBrain.resolveIosAppURL(appName: "Discord")
+        XCTAssertEqual(discordTarget?.appURL.absoluteString, "discord://")
+    }
 }

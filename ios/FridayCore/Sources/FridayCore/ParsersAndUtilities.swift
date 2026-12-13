@@ -252,6 +252,24 @@ public struct LocalIntentParser: Sendable {
             return ParsedLocalIntent(toolName: FridayToolName.deviceStatus, arguments: [:], reason: "Clock & device status")
         }
 
+        // 4b. Open App ("open Spotify", "launch Discord", "open Instagram please")
+        if let appName = captureGroup(in: raw, pattern: #"(?i)^(?:open|launch|start)\s+(?:the\s+)?([A-Za-z0-9\s.+\-]{2,32})(?:\s+app)?(?:\s+(?:please|now|for\s+me|po))*[\s.!?]*$"#, group: 1) {
+            let cleanedApp = cleanMusicTail(appName)
+            let appLower = cleanedApp.lowercased()
+            let blockedWords = ["a ", "the ", "my ", "up ", "new ", "chat", "note", "notes", "weather", "news"]
+            if !cleanedApp.isEmpty && !blockedWords.contains(where: { appLower.hasPrefix($0) || appLower == $0 }) && cleanedApp.split(separator: " ").count <= 3 {
+                return ParsedLocalIntent(toolName: FridayToolName.openApp, arguments: ["app_name": cleanedApp], reason: "Open iOS app")
+            }
+        }
+
+        // 4c. Run Apple Shortcut ("run shortcut Morning Routine")
+        if let sc = captureGroup(in: raw, pattern: #"(?i)^(?:run|trigger|execute)\s+(?:the\s+)?(?:apple\s+)?shortcut\s+(.+?)[\s.!?]*$"#, group: 1) {
+            let cleanedSc = cleanMusicTail(sc)
+            if !cleanedSc.isEmpty {
+                return ParsedLocalIntent(toolName: FridayToolName.runShortcut, arguments: ["name": cleanedSc], reason: "Apple Shortcut")
+            }
+        }
+
         // 5. Play music ("play Multo on Spotify", "can you play me the song Mr lover man", "play Alice by GDEE")
         if let m = captureGroups(in: raw, pattern: #"(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|a\s+song\s+|song\s+|the\s+track\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|apple\s+music|youtube\s+music|music)(?:\s+(?:please|now|for\s+me|po))*[\s.!?]*$"#),
            m.count >= 2 {
@@ -295,6 +313,21 @@ public struct LocalIntentParser: Sendable {
         if lower.contains("world monitor") || lower.contains("philippines news") || lower.contains("philippine news") ||
             lower.contains("ph news") || lower.contains("balita") || lowerNoPunct == "daily briefing" || lowerNoPunct == "news" {
             return ParsedLocalIntent(toolName: FridayToolName.worldMonitor, arguments: [:], reason: "News briefing")
+        }
+
+        // 8. Live Valorant matches / scores & Gaming free drops
+        if lower.range(of: #"\bvalorant\b"#, options: .regularExpression) != nil &&
+            lower.range(of: #"\b(live|score|scores|match|matches|today|now|patch|upcoming|result|results|vct|prx|loud|envy|sen|fnatic)\b"#, options: .regularExpression) != nil {
+            let team = raw.replacingOccurrences(
+                of: #"(?i)\b(what|whats|what's|are|is|the|live|valorant|match|matches|score|scores|today|now|ongoing|right|currently|update|updates|check|tell|me|about|for|in)\b"#,
+                with: "",
+                options: .regularExpression
+            ).trimmingCharacters(in: CharacterSet(charactersIn: " ,.?!"))
+            return ParsedLocalIntent(toolName: FridayToolName.valorantEsports, arguments: team.isEmpty ? [:] : ["team": team], reason: "Live Valorant scores")
+        }
+
+        if lower.range(of: #"\b(free\s+pc\s+games?|free\s+games?|game\s+giveaways?|gaming\s+drops?)\b"#, options: .regularExpression) != nil {
+            return ParsedLocalIntent(toolName: FridayToolName.gamingCommunity, arguments: [:], reason: "Free game drops")
         }
 
         return nil
