@@ -59,7 +59,12 @@ public actor FridayLiveIntegrations {
             throw NSError(domain: "FridayWeather", code: 404, userInfo: [NSLocalizedDescriptionKey: "Couldn't find location '\(query)'."])
         }
 
-        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(place.lat)&longitude=\(place.lon)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
+        let label = [place.name, place.admin1, place.country].filter { !$0.isEmpty }.joined(separator: ", ")
+        return try await fetchWeather(latitude: place.lat, longitude: place.lon, locationLabel: label)
+    }
+
+    public func fetchWeather(latitude: Double, longitude: Double, locationLabel: String) async throws -> WeatherSummary {
+        let urlStr = "https://api.open-meteo.com/v1/forecast?latitude=\(latitude)&longitude=\(longitude)&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1"
         guard let url = URL(string: urlStr) else { throw URLError(.badURL) }
         let (data, _) = try await session.data(from: url)
         guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -74,10 +79,10 @@ public actor FridayLiveIntegrations {
         let daily = root["daily"] as? [String: Any]
         let hi = (daily?["temperature_2m_max"] as? [NSNumber])?.first?.doubleValue
         let lo = (daily?["temperature_2m_min"] as? [NSNumber])?.first?.doubleValue
-        let label = [place.name, place.admin1, place.country].filter { !$0.isEmpty }.joined(separator: ", ")
+        let cleanLabel = locationLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Current Location" : locationLabel
 
         return WeatherSummary(
-            locationLabel: label,
+            locationLabel: cleanLabel,
             temperatureC: temp,
             apparentC: feels,
             humidityPercent: hum,
@@ -85,6 +90,20 @@ public actor FridayLiveIntegrations {
             highC: hi,
             lowC: lo
         )
+    }
+
+    public func reverseGeocodeCity(latitude: Double, longitude: Double) async -> String? {
+        guard let url = URL(string: "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=\(latitude)&longitude=\(longitude)&localityLanguage=en"),
+              let (data, _) = try? await session.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return nil
+        }
+        let city = (root["city"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (root["locality"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (root["principalSubdivision"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        guard let city else { return nil }
+        let country = root["countryName"] as? String ?? ""
+        return [city, country].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     private func geocodeCity(_ query: String) async throws -> (String, String, String, Double, Double)? {

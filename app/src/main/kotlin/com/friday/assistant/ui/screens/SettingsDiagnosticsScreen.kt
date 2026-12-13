@@ -76,6 +76,7 @@ fun SettingsDiagnosticsScreen(
     onTestOwnerVoice: () -> Unit,
     onClearOwnerVoice: () -> Unit,
     onOpenNotificationAccessSettings: () -> Unit,
+    onToggleLocationWeather: (Boolean) -> Unit,
     onShareDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
 ) {
@@ -706,10 +707,38 @@ fun SettingsDiagnosticsScreen(
                 }
 
                 Spacer(Modifier.height(2.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Use Current Location for Weather", color = FridayColors.TextPrimary)
+                        Text(
+                            when {
+                                !uiState.settings.optInLocationForWeather -> "Off · Using default city below"
+                                uiState.hasLocationPermission -> "Active · Showing weather for your current city"
+                                else -> "Location permission not granted · Using default city"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (uiState.settings.optInLocationForWeather && uiState.hasLocationPermission) {
+                                FridayColors.Emerald
+                            } else {
+                                FridayColors.TextMuted
+                            },
+                        )
+                    }
+                    Switch(
+                        checked = uiState.settings.optInLocationForWeather && uiState.hasLocationPermission,
+                        onCheckedChange = onToggleLocationWeather,
+                    )
+                }
+
+                Spacer(Modifier.height(2.dp))
                 OutlinedTextField(
                     value = uiState.settings.defaultCity,
                     onValueChange = { c -> onUpdateSettings { it.copy(defaultCity = c) } },
-                    label = { Text("Default Weather City") },
+                    label = { Text("Fallback / Default Weather City") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )

@@ -16,6 +16,11 @@ public protocol FridayLocalToolDelegate: Sendable {
     func addNote(title: String) async -> String
     func listNotes() async -> String
     func deviceStatusSummary() async -> String
+    func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)?
+}
+
+public extension FridayLocalToolDelegate {
+    func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)? { nil }
 }
 
 /// Core cross-platform Swift reasoning orchestrator mirroring FRIDAY Android:
@@ -41,7 +46,9 @@ public actor FridayBrain {
 
     public func buildGreeting(settings: FridaySettings, weather: WeatherSummary?, openNotesCount: Int) -> String {
         let nick = settings.userNickname.trimmingCharacters(in: .whitespaces).isEmpty ? "boss" : settings.userNickname
-        let city = settings.defaultCity.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? "Bacolod"
+        let detectedCity = weather?.locationLabel.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces)
+        let fallbackCity = settings.defaultCity.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces) ?? "Bacolod"
+        let city = (detectedCity?.isEmpty == false ? detectedCity! : fallbackCity)
         let weatherTag = weather.map { " \(city) is \(Int($0.temperatureC.rounded()))° and \($0.condition.lowercased())." } ?? ""
         let notesTag = openNotesCount > 0 ? " You've got \(openNotesCount) open \(openNotesCount == 1 ? "note" : "notes")." : ""
         let hour = Calendar.current.component(.hour, from: Date())
@@ -430,8 +437,14 @@ public actor FridayBrain {
             )
 
         case FridayToolName.getWeather:
-            let city = (arguments["city"] ?? "").isEmpty ? settings.defaultCity : (arguments["city"] ?? settings.defaultCity)
+            let explicitCity = (arguments["city"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             do {
+                if explicitCity.isEmpty && settings.useDeviceLocationForWeather,
+                   let loc = await localDelegate.currentDeviceLocation() {
+                    let report = try await integrations.fetchWeather(latitude: loc.lat, longitude: loc.lon, locationLabel: loc.label)
+                    return (report.toBriefString(), FridayActionEffect())
+                }
+                let city = explicitCity.isEmpty ? settings.defaultCity : explicitCity
                 let report = try await integrations.fetchWeather(city: city)
                 return (report.toBriefString(), FridayActionEffect())
             } catch {

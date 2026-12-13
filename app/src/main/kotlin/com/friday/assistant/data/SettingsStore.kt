@@ -39,6 +39,7 @@ class SettingsStore(context: Context) {
             decoded.openAiBaseUrl
         }
         val v140Applied = prefs.getBoolean(KEY_V140_GAMING_THEME_APPLIED, false)
+        val v190LocationApplied = prefs.getBoolean(KEY_V190_LOCATION_WEATHER_APPLIED, false)
         val result = decoded.copy(
             defaultCity = migratedCity,
             customRssFeeds = migratedFeeds,
@@ -49,17 +50,20 @@ class SettingsStore(context: Context) {
             optInWeather = if (!v140Applied) true else decoded.optInWeather,
             optInWorldMonitor = if (!v140Applied) true else decoded.optInWorldMonitor,
             optInWebSearch = if (!v140Applied) true else decoded.optInWebSearch,
+            optInLocationForWeather = if (!v190LocationApplied) true else decoded.optInLocationForWeather,
         )
         if (!prefs.getBoolean(KEY_PH_DEFAULTS_APPLIED, false) ||
             !prefs.getBoolean(KEY_FLASH_DEFAULT_APPLIED, false) ||
             !prefs.getBoolean(KEY_BACOLOD_FEEDS_APPLIED, false) ||
-            !v140Applied
+            !v140Applied ||
+            !v190LocationApplied
         ) {
             prefs.edit()
                 .putBoolean(KEY_PH_DEFAULTS_APPLIED, true)
                 .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
                 .putBoolean(KEY_BACOLOD_FEEDS_APPLIED, true)
                 .putBoolean(KEY_V140_GAMING_THEME_APPLIED, true)
+                .putBoolean(KEY_V190_LOCATION_WEATHER_APPLIED, true)
                 .apply()
             save(result)
         }
@@ -73,6 +77,7 @@ class SettingsStore(context: Context) {
             .putBoolean(KEY_FLASH_DEFAULT_APPLIED, true)
             .putBoolean(KEY_BACOLOD_FEEDS_APPLIED, true)
             .putBoolean(KEY_V140_GAMING_THEME_APPLIED, true)
+            .putBoolean(KEY_V190_LOCATION_WEATHER_APPLIED, true)
             .apply()
     }
 
@@ -82,5 +87,6 @@ class SettingsStore(context: Context) {
         private const val KEY_FLASH_DEFAULT_APPLIED = "flash_default_migrated_v1"
         private const val KEY_BACOLOD_FEEDS_APPLIED = "bacolod_local_feeds_migrated_v1"
         private const val KEY_V140_GAMING_THEME_APPLIED = "v140_gaming_valorant_theme_v1"
+        private const val KEY_V190_LOCATION_WEATHER_APPLIED = "v190_location_weather_v1"
     }
 }

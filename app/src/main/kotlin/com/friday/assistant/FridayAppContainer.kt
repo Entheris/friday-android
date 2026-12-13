@@ -35,6 +35,7 @@ import com.friday.assistant.core.voice.VoiceUtteranceRecorder
 import com.friday.assistant.core.voice.WakeWordEngine
 import com.friday.assistant.core.voice.WakeWordProfileStore
 import com.friday.assistant.data.SettingsStore
+import com.friday.assistant.device.DeviceLocationProvider
 import com.friday.assistant.feature.integrations.CustomWebhookClient
 import com.friday.assistant.feature.integrations.GamingCommunityClient
 import com.friday.assistant.feature.integrations.GamingCommunitySnapshot
@@ -82,6 +83,7 @@ class FridayAppContainer(context: Context) {
     val secretVault: SecretVault = EncryptedPrefsSecretVault(appContext, cryptoBox)
     val eventStore: EventStore = SqliteEventStore(appContext, cryptoBox)
     val deviceActions = AndroidDeviceActions(appContext)
+    val deviceLocationProvider = DeviceLocationProvider(appContext)
     private val _settings = MutableStateFlow(settingsStore.load())
     val settingsFlow: StateFlow<AssistantSettings> = _settings.asStateFlow()
 
@@ -597,19 +599,26 @@ class FridayAppContainer(context: Context) {
                 parameters = listOf(ToolParameter("city", "string", "City name (defaults to Settings city)")),
             ),
         ) { args ->
-            val defaultCity = _settings.value.defaultCity.trim()
-            val requestedCity = args["city"]?.trim().takeUnless { it.isNullOrEmpty() } ?: defaultCity
-            val isHomeCity = requestedCity.equals(defaultCity, ignoreCase = true) ||
-                requestedCity.equals(defaultCity.replace(Regex("(?i)\\s+city$"), "").trim(), ignoreCase = true)
-            weatherClient.fetchByCity(requestedCity).fold(
-                onSuccess = { report ->
-                    if (isHomeCity) {
-                        _latestWeather.value = report
-                    }
-                    ToolExecutionResult.Success(report.toBriefString())
-                },
-                onFailure = { ToolExecutionResult.Failure(it.message ?: "Weather lookup failed") },
-            )
+            val explicitCity = args["city"]?.trim().orEmpty()
+            if (explicitCity.isEmpty()) {
+                refreshWeatherAuto().fold(
+                    onSuccess = { ToolExecutionResult.Success(it.toBriefString()) },
+                    onFailure = { ToolExecutionResult.Failure(it.message ?: "Weather lookup failed") },
+                )
+            } else {
+                val defaultCity = _settings.value.defaultCity.trim()
+                val isHomeCity = explicitCity.equals(defaultCity, ignoreCase = true) ||
+                    explicitCity.equals(defaultCity.replace(Regex("(?i)\\s+city$"), "").trim(), ignoreCase = true)
+                weatherClient.fetchByCity(explicitCity).fold(
+                    onSuccess = { report ->
+                        if (isHomeCity) {
+                            _latestWeather.value = report
+                        }
+                        ToolExecutionResult.Success(report.toBriefString())
+                    },
+                    onFailure = { ToolExecutionResult.Failure(it.message ?: "Weather lookup failed") },
+                )
+            }
         }
 
         toolRegistry.register(
@@ -791,6 +800,29 @@ class FridayAppContainer(context: Context) {
         val res = weatherClient.fetchByCity(city, forceRefresh = forceRefresh)
         res.onSuccess { _latestWeather.value = it }
         return res
+    }
+
+    /**
+     * Uses the user's current coarse location when BOTH optInLocationForWeather is enabled
+     * AND Android ACCESS_COARSE_LOCATION permission has been granted; otherwise falls back cleanly to defaultCity.
+     */
+    suspend fun refreshWeatherAuto(forceRefresh: Boolean = false): Result<WeatherReport> {
+        val s = _settings.value
+        if (s.optInLocationForWeather && deviceLocationProvider.hasLocationPermission()) {
+            val resolved = deviceLocationProvider.getCurrentCoarseLocation { lat, lon ->
+                weatherClient.reverseGeocodeCity(lat, lon)
+            }
+            if (resolved != null) {
+                val label = resolved.cityLabel ?: "Current Location"
+                val res = weatherClient.fetchByCoordinates(resolved.latitude, resolved.longitude, label)
+                if (res.isSuccess) {
+                    res.getOrNull()?.let { _latestWeather.value = it }
+                    diagnostics.info("Weather", "Loaded live weather for device location: $label")
+                    return res
+                }
+            }
+        }
+        return refreshWeatherDirect(s.defaultCity, forceRefresh = forceRefresh)
     }
 
     suspend fun refreshGamingCommunityDirect(forceRefresh: Boolean = false): GamingCommunitySnapshot {

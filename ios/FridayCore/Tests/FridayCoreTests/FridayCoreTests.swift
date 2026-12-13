@@ -118,4 +118,25 @@ final class FridayCoreTests: XCTestCase {
         let discordTarget = FridayBrain.resolveIosAppURL(appName: "Discord")
         XCTAssertEqual(discordTarget?.appURL.absoluteString, "discord://")
     }
+
+    func testGreetingUsesDetectedLocationCityAndBackwardCompatibleSettings() async throws {
+        // Legacy JSON without useDeviceLocationForWeather must decode cleanly with default true
+        let legacyJson = #"{"userNickname":"boss","defaultCity":"Bacolod City"}"#.data(using: .utf8)!
+        let decoded = try JSONDecoder().decode(FridaySettings.self, from: legacyJson)
+        XCTAssertTrue(decoded.useDeviceLocationForWeather)
+        XCTAssertEqual(decoded.defaultCity, "Bacolod City")
+
+        let brain = FridayBrain()
+        let detectedWeather = WeatherSummary(
+            locationLabel: "Makati, Metro Manila, Philippines",
+            temperatureC: 30.2,
+            apparentC: 34.0,
+            humidityPercent: 72,
+            condition: "Partly cloudy",
+            highC: 32.0,
+            lowC: 25.0
+        )
+        let greeting = await brain.buildGreeting(settings: decoded, weather: detectedWeather, openNotesCount: 0)
+        XCTAssertTrue(greeting.contains("Makati is 30° and partly cloudy."))
+    }
 }

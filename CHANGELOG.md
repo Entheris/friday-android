@@ -2,6 +2,18 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.0-alpha.1] — Permission-Gated Local Weather on Open (Android, Native iOS & iOS Safari Web App)
+
+### Automatic Current-Location Weather on Launch (Strictly Opt-In / Permission-Gated)
+- **Android (`DeviceLocationProvider.kt`, `OpenMeteoWeatherClient.kt`, `FridayAppContainer.kt`, `FridayViewModel.kt`, `MainActivity.kt`, `HudScreen.kt`, `SettingsDiagnosticsScreen.kt`):**
+  - Added pure Android-framework `DeviceLocationProvider` (zero Google Play Services dependency, API 26–37) using low-power `ACCESS_COARSE_LOCATION` (`getLastKnownLocation` + single-shot 6s fix) and on-device `Geocoder` with BigDataCloud reverse-geocode fallback.
+  - Politely requests coarse location once on launch; if granted, the opening HUD greeting, top glance weather pill (`<City> · XX°`), and `"What's the weather?"` automatically display the user's real city. If denied or toggled off in Settings, cleanly falls back to `defaultCity` without nagging.
+- **Native SwiftUI iOS (`LocationWeatherManager.swift`, `FridayViewModel.swift`, `HudView.swift`, `BriefingAndSettingsViews.swift`, `Info.plist`, `FridayCore`):**
+  - Added single-shot `CoreLocation` (`kCLLocationAccuracyKilometer`, `NSLocationWhenInUseUsageDescription`, `CLGeocoder` + BigDataCloud fallback) with a Control Center toggle & live permission status. Automatically updates the opening greeting, top weather pill, and weather tool to the user's real city when granted, or falls back smoothly to `defaultCity` when denied.
+  - Expanded `FridayCoreTests` to `8` Swift unit tests (including backward-compatible settings decoding & detected-city greeting verification).
+- **iOS Safari Web App / PWA (`web-ios/app.js`, `web-ios/index.html`, `web-ios/sw.js`):**
+  - Uses `navigator.geolocation.getCurrentPosition` (coarse, 6s timeout, 10-min cache) + CORS-verified BigDataCloud reverse geocoding + Open-Meteo coordinates forecast on launch when permitted, with a Control Center toggle and automatic fallback to `defaultCity` if denied.
+
 ## [1.8.9-alpha.1] — Real iPhone 13 Fixes: ElevenLabs MP3 Playback, Sideloadly Keychain Vault Fallback, iOS Spotify URI & 32-App / Apple Shortcuts Launcher
 
 ### Real-Device iOS Fixes (Reported on iPhone 13)

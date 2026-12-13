@@ -101,6 +101,7 @@ struct BriefingSheetView: View {
 struct ControlCenterSheetView: View {
     @ObservedObject var vm: FridayViewModel
     @ObservedObject var voice: VoiceAndWakeManager
+    @ObservedObject var location: LocationWeatherManager
     @Environment(\.dismiss) private var dismiss
 
     @State private var geminiKeyInput = ""
@@ -126,12 +127,21 @@ struct ControlCenterSheetView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Profile & Location") {
+                Section("Profile & Location Weather") {
                     TextField("Nickname", text: Binding(
                         get: { vm.settings.userNickname },
                         set: { val in vm.updateSettings { $0.userNickname = val } }
                     ))
-                    TextField("Default City", text: Binding(
+                    Toggle("Use Current Location for Weather", isOn: Binding(
+                        get: { vm.settings.useDeviceLocationForWeather },
+                        set: { val in vm.updateSettings { $0.useDeviceLocationForWeather = val } }
+                    ))
+                    if vm.settings.useDeviceLocationForWeather {
+                        Text(location.statusLabel)
+                            .font(.caption)
+                            .foregroundColor(location.isAuthorized ? .green : .secondary)
+                    }
+                    TextField("Fallback / Default City", text: Binding(
                         get: { vm.settings.defaultCity },
                         set: { val in vm.updateSettings { $0.defaultCity = val } }
                     ))
@@ -346,7 +356,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.8.9-alpha.1")
+                    LabeledContent("Version", value: "1.9.0-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

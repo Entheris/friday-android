@@ -53,6 +53,11 @@ class MainActivity : ComponentActivity() {
             pendingAfterAudioPermission = null
         }
 
+    private val locationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            viewModel.onLocationPermissionResult(granted)
+        }
+
     private val cameraPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             viewModel.refreshCapabilities()
@@ -85,6 +90,9 @@ class MainActivity : ComponentActivity() {
 
         if (intent?.getBooleanExtra(EXTRA_START_VOICE, false) == true || intent?.action == Intent.ACTION_ASSIST) {
             requestVoiceWithPermission()
+        } else if (viewModel.shouldRequestLocationOnLaunch()) {
+            viewModel.markLocationPrompted()
+            locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
 
         setContent {
@@ -184,6 +192,18 @@ class MainActivity : ComponentActivity() {
                             onOpenNotificationAccessSettings = {
                                 runCatching {
                                     startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                }
+                            },
+                            onToggleLocationWeather = { enabled ->
+                                if (enabled && ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.ACCESS_COARSE_LOCATION,
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    viewModel.markLocationPrompted()
+                                    locationPermissionLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
+                                } else {
+                                    viewModel.setLocationWeatherEnabled(enabled)
                                 }
                             },
                             onShareDiagnostics = {

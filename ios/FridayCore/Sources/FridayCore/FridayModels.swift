@@ -186,6 +186,7 @@ public struct FridayNoteItem: Codable, Sendable, Identifiable, Equatable {
 public struct FridaySettings: Codable, Sendable, Equatable {
     public var userNickname: String = "boss"
     public var defaultCity: String = "Bacolod City"
+    public var useDeviceLocationForWeather: Bool = true
     public var provider: FridayAiProvider = .gemini
     public var geminiModel: String = "gemini-2.5-flash"
     public var openAiBaseUrl: String = "https://api.openai.com/v1"
@@ -199,6 +200,24 @@ public struct FridaySettings: Codable, Sendable, Equatable {
     public var themePreset: FridayThemePreset = .cyberViolet
 
     public init() {}
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        userNickname = try c.decodeIfPresent(String.self, forKey: .userNickname) ?? "boss"
+        defaultCity = try c.decodeIfPresent(String.self, forKey: .defaultCity) ?? "Bacolod City"
+        useDeviceLocationForWeather = try c.decodeIfPresent(Bool.self, forKey: .useDeviceLocationForWeather) ?? true
+        provider = try c.decodeIfPresent(FridayAiProvider.self, forKey: .provider) ?? .gemini
+        geminiModel = try c.decodeIfPresent(String.self, forKey: .geminiModel) ?? "gemini-2.5-flash"
+        openAiBaseUrl = try c.decodeIfPresent(String.self, forKey: .openAiBaseUrl) ?? "https://api.openai.com/v1"
+        openAiModel = try c.decodeIfPresent(String.self, forKey: .openAiModel) ?? "gpt-4o-mini"
+        voiceEngine = try c.decodeIfPresent(FridayVoiceEngine.self, forKey: .voiceEngine) ?? .elevenLabs
+        autoSpeakReplies = try c.decodeIfPresent(Bool.self, forKey: .autoSpeakReplies) ?? true
+        elevenLabsVoiceId = try c.decodeIfPresent(String.self, forKey: .elevenLabsVoiceId) ?? "Xb7hH8MSUJpSbSDYk0k2"
+        elevenLabsVoiceName = try c.decodeIfPresent(String.self, forKey: .elevenLabsVoiceName) ?? "Alice"
+        elevenLabsModelId = try c.decodeIfPresent(String.self, forKey: .elevenLabsModelId) ?? "eleven_flash_v2_5"
+        wakeWordEnabled = try c.decodeIfPresent(Bool.self, forKey: .wakeWordEnabled) ?? false
+        themePreset = try c.decodeIfPresent(FridayThemePreset.self, forKey: .themePreset) ?? .cyberViolet
+    }
 }
 
 public struct ElevenLabsVoiceOption: Codable, Sendable, Identifiable, Equatable {

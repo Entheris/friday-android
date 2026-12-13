@@ -674,4 +674,29 @@ class FridayBrainAndEnginesTest {
         assertEquals("Direct device action must finish in 1 LLM round-trip", 1, llmCallCount)
         assertTrue(msg.content.contains("Mr. Loverman"))
     }
+
+    @Test
+    fun `buildGreeting displays live detected location city when weatherCity is provided`() {
+        val brain = FridayBrain(
+            toolRegistry = ToolRegistry(),
+            geminiEngine = OfflineLocalReasoningEngine(),
+            openAiEngine = OfflineLocalReasoningEngine(),
+        )
+        val settings = AssistantSettings(userNickname = "boss", defaultCity = "Bacolod City")
+        val withDetected = brain.buildGreeting(
+            settings = settings,
+            hourOfDay = 9,
+            weatherBrief = "30° and partly cloudy",
+            weatherCity = "Makati, Metro Manila, Philippines",
+        )
+        assertTrue(withDetected.contains("Makati is 30° and partly cloudy."))
+
+        val fallback = brain.buildGreeting(
+            settings = settings,
+            hourOfDay = 9,
+            weatherBrief = "28° and clear sky",
+            weatherCity = null,
+        )
+        assertTrue(fallback.contains("Bacolod City is 28° and clear sky."))
+    }
 }

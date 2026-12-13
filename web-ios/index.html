@@ -131,9 +131,11 @@
       </div>
       <div class="sheet-body settings-body">
         <div class="setting-group">
-          <h3>Profile &amp; Theme</h3>
+          <h3>Profile &amp; Location Weather</h3>
           <label>Nickname <input id="setNickname" type="text" placeholder="boss" /></label>
-          <label>Default City <input id="setCity" type="text" placeholder="Bacolod City" /></label>
+          <label class="toggle-row"><input id="setUseLocation" type="checkbox" checked /> <span>Use Current Location for Weather</span></label>
+          <p id="locationStatusNote" class="hint-text">Uses your city automatically if permitted; otherwise uses fallback city below.</p>
+          <label>Fallback / Default City <input id="setCity" type="text" placeholder="Bacolod City" /></label>
           <label>HUD Theme
             <select id="setTheme">
               <option value="cyberViolet">Cyber Violet</option>
@@ -196,7 +198,7 @@
 
         <div class="setting-group">
           <h3>Native iOS App &amp; Android</h3>
-          <p class="hint-text">Running FRIDAY iOS Web App v1.8.8-alpha.1. Keys stay strictly inside your iPhone browser storage and are never sent to GitHub.</p>
+          <p class="hint-text">Running FRIDAY iOS Web App v1.9.0-alpha.1. Keys and chats stay strictly inside your iPhone browser storage and are never shared.</p>
           <div class="btn-row">
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/releases/latest" target="_blank" rel="noopener">Download Native .ipa / .apk</a>
             <a class="ghost-btn link-btn" href="https://github.com/Entheris/friday-android/blob/main/docs/IOS_INSTALL.md" target="_blank" rel="noopener">iOS Sideload Guide</a>

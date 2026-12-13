@@ -23,6 +23,7 @@ final class FridayViewModel: ObservableObject {
     @Published var voiceStatusMessage: String = ""
 
     let voice = VoiceAndWakeManager()
+    let location = LocationWeatherManager()
 
     private let brain: FridayBrain
     private let integrations: FridayLiveIntegrations
@@ -54,6 +55,10 @@ final class FridayViewModel: ObservableObject {
         self.brain = FridayBrain(integrations: live)
 
         wireVoiceCallbacks()
+        location.onAuthorizationGranted = { [weak self] in
+            guard let self else { return }
+            Task { await self.refreshWeatherAuto() }
+        }
         Task { await bootstrap() }
     }
 
@@ -82,19 +87,42 @@ final class FridayViewModel: ObservableObject {
     }
 
     private func bootstrap() async {
-        // Pre-warm Spotify Top 400 charts and Bacolod weather in parallel
+        if settings.useDeviceLocationForWeather {
+            location.requestPermissionIfNeeded()
+        }
+        // Pre-warm Spotify Top 400 charts and live location/default-city weather in parallel
         async let warmCharts: Void = integrations.warmSpotifyCharts()
-        async let weatherFetch = try? integrations.fetchWeather(city: settings.defaultCity)
+        async let weatherFetch: WeatherSummary? = fetchWeatherAuto()
         let (_, w) = await (warmCharts, weatherFetch)
+        await applyWeatherUpdate(w)
+        if settings.wakeWordEnabled {
+            voice.setWakeWordEnabled(true)
+        }
+    }
+
+    func refreshWeatherAuto() async {
+        let w = await fetchWeatherAuto()
+        await applyWeatherUpdate(w)
+    }
+
+    private func fetchWeatherAuto() async -> WeatherSummary? {
+        if settings.useDeviceLocationForWeather,
+           let loc = await location.fetchCoarseLocation(reverseGeocodeFallback: { [integrations] lat, lon in
+               await integrations.reverseGeocodeCity(latitude: lat, longitude: lon)
+           }),
+           let report = try? await integrations.fetchWeather(latitude: loc.lat, longitude: loc.lon, locationLabel: loc.label) {
+            return report
+        }
+        return try? await integrations.fetchWeather(city: settings.defaultCity)
+    }
+
+    private func applyWeatherUpdate(_ w: WeatherSummary?) async {
         self.weather = w
         self.greetingLine = await brain.buildGreeting(
             settings: settings,
             weather: w,
             openNotesCount: notes.filter { !$0.isDone }.count
         )
-        if settings.wakeWordEnabled {
-            voice.setWakeWordEnabled(true)
-        }
     }
 
     // MARK: - Prompt Handling
@@ -218,14 +246,15 @@ final class FridayViewModel: ObservableObject {
     // MARK: - Live Briefing Refresh
     func refreshBriefing() {
         isLoadingBriefing = true
-        let city = settings.defaultCity
+        let city = weather?.locationLabel.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces)
+            ?? settings.defaultCity
         Task {
-            async let w = try? integrations.fetchWeather(city: city)
-            async let news = integrations.fetchNews(query: "\(city) Philippines news")
+            async let w: WeatherSummary? = fetchWeatherAuto()
+            async let news = integrations.fetchNews(query: "\(city) news")
             async let val = integrations.fetchValorantLiveBrief()
             async let gaming = integrations.fetchGamingDealsAndFreeDrops()
             let (weatherRes, newsRes, valRes, gamingRes) = await (w, news, val, gaming)
-            self.weather = weatherRes
+            await self.applyWeatherUpdate(weatherRes)
             self.briefingNews = newsRes
             self.briefingValorant = valRes
             self.briefingGaming = gamingRes
@@ -236,9 +265,19 @@ final class FridayViewModel: ObservableObject {
     // MARK: - Settings & Keychain Helpers
     func updateSettings(_ mutate: (inout FridaySettings) -> Void) {
         let oldWake = settings.wakeWordEnabled
+        let oldLoc = settings.useDeviceLocationForWeather
+        let oldCity = settings.defaultCity
         mutate(&settings)
         if settings.wakeWordEnabled != oldWake {
             voice.setWakeWordEnabled(settings.wakeWordEnabled)
+        }
+        if settings.useDeviceLocationForWeather != oldLoc {
+            if settings.useDeviceLocationForWeather {
+                location.requestPermissionIfNeeded()
+            }
+            Task { await refreshWeatherAuto() }
+        } else if settings.defaultCity != oldCity && (!settings.useDeviceLocationForWeather || !location.isAuthorized) {
+            Task { await refreshWeatherAuto() }
         }
         persist()
     }
@@ -408,5 +447,12 @@ extension FridayViewModel: FridayLocalToolDelegate {
         let fmt = DateFormatter()
         fmt.dateFormat = "EEEE, MMM d, yyyy · h:mm a"
         return "Local time: \(fmt.string(from: Date())) · Device: \(UIDevice.current.model) (iOS \(UIDevice.current.systemVersion)) · Battery: \(battery)."
+    }
+
+    func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)? {
+        guard settings.useDeviceLocationForWeather else { return nil }
+        return await location.fetchCoarseLocation(reverseGeocodeFallback: { [integrations] lat, lon in
+            await integrations.reverseGeocodeCity(latitude: lat, longitude: lon)
+        })
     }
 }

@@ -110,6 +110,7 @@ data class FridayUiState(
     val hasElevenLabsKey: Boolean = false,
     val hasTwitchCreds: Boolean = false,
     val hasValorantKey: Boolean = false,
+    val hasLocationPermission: Boolean = false,
     val elevenLabsVoices: List<NeuralVoicePreset> = emptyList(),
     val elevenLabsStatus: String = "",
     val bannerMessage: String? = null,
@@ -157,10 +158,10 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
         loadPersistedStore()
         observeReactiveStreams()
 
-        // Silently warm live city weather + Spotify Top 400 charts in parallel so Home pill & music launch are instant
+        // Silently warm live location/city weather + Spotify Top 400 charts in parallel so Home pill & music launch are instant
         if (initialSettings.optInWeather) {
             viewModelScope.launch(Dispatchers.IO) {
-                container.refreshWeatherDirect(initialSettings.defaultCity)
+                container.refreshWeatherAuto()
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -385,7 +386,49 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
     fun refreshCapabilities() {
         val caps = container.probeCapabilities()
         lastCapabilitiesProbeMs = System.currentTimeMillis()
-        _uiState.update { it.copy(capabilities = caps) }
+        _uiState.update {
+            it.copy(
+                capabilities = caps,
+                hasLocationPermission = container.deviceLocationProvider.hasLocationPermission(),
+            )
+        }
+    }
+
+    fun shouldRequestLocationOnLaunch(): Boolean {
+        val s = container.settingsFlow.value
+        return s.optInWeather &&
+            s.optInLocationForWeather &&
+            !s.hasPromptedLocationPermission &&
+            !container.deviceLocationProvider.hasLocationPermission()
+    }
+
+    fun markLocationPrompted() {
+        updateSettings { it.copy(hasPromptedLocationPermission = true) }
+    }
+
+    fun onLocationPermissionResult(granted: Boolean) {
+        refreshCapabilities()
+        if (granted && container.settingsFlow.value.optInWeather) {
+            updateSettings { it.copy(optInLocationForWeather = true, hasPromptedLocationPermission = true) }
+            viewModelScope.launch(Dispatchers.IO) {
+                container.refreshWeatherAuto(forceRefresh = true)
+            }
+        } else {
+            updateSettings { it.copy(hasPromptedLocationPermission = true) }
+        }
+    }
+
+    fun setLocationWeatherEnabled(enabled: Boolean) {
+        updateSettings { it.copy(optInLocationForWeather = enabled) }
+        if (container.settingsFlow.value.optInWeather) {
+            viewModelScope.launch(Dispatchers.IO) {
+                if (enabled && container.deviceLocationProvider.hasLocationPermission()) {
+                    container.refreshWeatherAuto(forceRefresh = true)
+                } else if (!enabled) {
+                    container.refreshWeatherDirect(container.settingsFlow.value.defaultCity, forceRefresh = true)
+                }
+            }
+        }
     }
 
     fun refreshSecretFlags() {
@@ -747,6 +790,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             settings = settings,
             weatherBrief = weatherTag,
             openNotesCount = openCount,
+            weatherCity = weather?.locationLabel,
         )
     }
 
@@ -1322,7 +1366,7 @@ class FridayViewModel(application: Application) : AndroidViewModel(application) 
             _uiState.update { it.copy(isRefreshingMonitor = true) }
             coroutineScope {
                 val newsJob = if (s.optInWorldMonitor) async { container.refreshWorldMonitorDirect() } else null
-                val weatherJob = if (s.optInWeather) async { container.refreshWeatherDirect(s.defaultCity, forceRefresh = true) } else null
+                val weatherJob = if (s.optInWeather) async { container.refreshWeatherAuto(forceRefresh = true) } else null
                 val gamingJob = if (s.optInGamingCommunity) async { container.refreshGamingCommunityDirect(forceRefresh = true) } else null
                 val valJob = if (s.optInValorant) async { container.refreshValorantPulseDirect(forceRefresh = true) } else null
                 newsJob?.await()

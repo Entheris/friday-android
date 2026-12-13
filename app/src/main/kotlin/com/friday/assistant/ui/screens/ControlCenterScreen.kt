@@ -65,6 +65,7 @@ fun ControlCenterScreen(
     onTestOwnerVoice: () -> Unit,
     onClearOwnerVoice: () -> Unit,
     onOpenNotificationAccessSettings: () -> Unit,
+    onToggleLocationWeather: (Boolean) -> Unit,
     onShareDiagnostics: () -> Unit,
     onClearDiagnostics: () -> Unit,
     onAddFact: (String, String, String) -> Unit,
@@ -138,6 +139,7 @@ fun ControlCenterScreen(
                     onTestOwnerVoice = onTestOwnerVoice,
                     onClearOwnerVoice = onClearOwnerVoice,
                     onOpenNotificationAccessSettings = onOpenNotificationAccessSettings,
+                    onToggleLocationWeather = onToggleLocationWeather,
                     onShareDiagnostics = onShareDiagnostics,
                     onClearDiagnostics = onClearDiagnostics,
                 )

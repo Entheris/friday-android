@@ -83,9 +83,11 @@ class FridayBrain(
         hourOfDay: Int = ZonedDateTime.now().hour,
         weatherBrief: String? = null,
         openNotesCount: Int = 0,
+        weatherCity: String? = null,
     ): String {
         val nick = settings.userNickname.ifBlank { "boss" }
-        val city = settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
+        val city = weatherCity?.substringBefore(",")?.trim().takeUnless { it.isNullOrEmpty() }
+            ?: settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
         val weatherTag = weatherBrief?.let { " $city is $it." }.orEmpty()
         val notesTag = if (openNotesCount > 0) " You've got $openNotesCount open ${if (openNotesCount == 1) "note" else "notes"}." else ""
         return when (hourOfDay) {

@@ -1120,7 +1120,8 @@ private fun QuickGlanceRow(
     onOpenBriefing: () -> Unit,
 ) {
     val w = uiState.latestWeather
-    val cityShort = uiState.settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
+    val defaultCityShort = uiState.settings.defaultCity.substringBefore(",").ifBlank { "Bacolod" }
+    val cityShort = w?.locationLabel?.substringBefore(",")?.trim()?.takeIf { it.isNotEmpty() } ?: defaultCityShort
     val weatherLabel = if (w != null) {
         "$cityShort · ${String.format("%.0f", w.temperatureC)}°"
     } else {

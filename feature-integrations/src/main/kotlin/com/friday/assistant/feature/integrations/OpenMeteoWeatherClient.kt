@@ -110,6 +110,27 @@ class OpenMeteoWeatherClient(
         return json.parseToJsonElement(geoBody).jsonObject["results"]?.jsonArray?.firstOrNull()?.jsonObject
     }
 
+    suspend fun reverseGeocodeCity(latitude: Double, longitude: Double): String? = withContext(Dispatchers.IO) {
+        runCatching {
+            val url = "https://api.bigdatacloud.net/data/reverse-geocode-client".toHttpUrl().newBuilder()
+                .addQueryParameter("latitude", latitude.toString())
+                .addQueryParameter("longitude", longitude.toString())
+                .addQueryParameter("localityLanguage", "en")
+                .build()
+            val body = httpClient.newCall(Request.Builder().url(url).get().build()).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                resp.body?.string().orEmpty()
+            }
+            val root = json.parseToJsonElement(body).jsonObject
+            val city = root["city"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: root["locality"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: root["principalSubdivision"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                ?: return@runCatching null
+            val country = root["countryName"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+            listOfNotNull(city, country).distinct().joinToString(", ")
+        }.getOrNull()
+    }
+
     suspend fun fetchByCoordinates(
         latitude: Double,
         longitude: Double,

@@ -98,7 +98,9 @@ struct HudView: View {
             }
 
             if let w = vm.weather {
-                Text("\(Int(w.temperatureC.rounded()))° · \(vm.settings.defaultCity.components(separatedBy: ",").first ?? "")")
+                let displayCity = w.locationLabel.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces)
+                    ?? vm.settings.defaultCity.components(separatedBy: ",").first ?? ""
+                Text("\(Int(w.temperatureC.rounded()))° · \(displayCity)")
                     .font(.system(size: 11, weight: .medium, design: .rounded))
                     .foregroundColor(palette.textMuted)
                     .lineLimit(1)
@@ -253,9 +255,11 @@ struct HudView: View {
     }
 
     private var quickPromptChips: some View {
+        let detected = vm.weather?.locationLabel.components(separatedBy: ",").first?.trimmingCharacters(in: .whitespaces)
+        let activeCity = (detected?.isEmpty == false ? detected! : (vm.settings.defaultCity.components(separatedBy: ",").first ?? "Bacolod"))
         let prompts = [
             "Valorant live scores",
-            "Weather in \(vm.settings.defaultCity.components(separatedBy: ",").first ?? "Bacolod")",
+            "Weather in \(activeCity)",
             "Play Multo on Spotify",
             "Philippines news",
         ]

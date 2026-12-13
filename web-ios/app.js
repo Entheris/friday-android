@@ -23,6 +23,7 @@
       settings: {
         nickname: "boss",
         defaultCity: "Bacolod City",
+        useDeviceLocation: true,
         theme: "cyberViolet",
         provider: "gemini",
         geminiModel: "gemini-2.5-flash",
@@ -311,6 +312,71 @@
     return "Cloudy";
   }
 
+  async function fetchWeatherByCoordinates(lat, lon, label) {
+    const url = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
+    const wr = await fetch(url);
+    if (!wr.ok) throw new Error("Weather service unavailable.");
+    const w = await wr.json();
+    const cur = w.current || {};
+    const daily = w.daily || {};
+    return {
+      label: (label || "Current Location").trim(),
+      tempC: cur.temperature_2m ?? 0,
+      feelsC: cur.apparent_temperature ?? cur.temperature_2m ?? 0,
+      humidity: cur.relative_humidity_2m ?? 0,
+      condition: weatherDesc(cur.weather_code ?? 0),
+      hiC: daily.temperature_2m_max ? daily.temperature_2m_max[0] : null,
+      loC: daily.temperature_2m_min ? daily.temperature_2m_min[0] : null,
+    };
+  }
+
+  async function reverseGeocodeCity(lat, lon) {
+    try {
+      const r = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=en`);
+      if (!r.ok) return null;
+      const j = await r.json();
+      const city = j.city || j.locality || j.principalSubdivision || "";
+      if (!city) return null;
+      return [city, j.countryName].filter(Boolean).join(", ");
+    } catch {
+      return null;
+    }
+  }
+
+  function getBrowserCoords() {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) {
+        resolve({ coords: null, denied: false });
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({ coords: pos.coords, denied: false }),
+        (err) => resolve({ coords: null, denied: err && err.code === 1 }),
+        { enableHighAccuracy: false, timeout: 6000, maximumAge: 600000 }
+      );
+    });
+  }
+
+  async function fetchWeatherAuto() {
+    const noteEl = $("locationStatusNote");
+    if (state.settings.useDeviceLocation && navigator.geolocation) {
+      const { coords, denied } = await getBrowserCoords();
+      if (coords) {
+        const label = (await reverseGeocodeCity(coords.latitude, coords.longitude)) || "Current Location";
+        if (noteEl) noteEl.textContent = `Active · Showing weather for ${label}`;
+        return fetchWeatherByCoordinates(coords.latitude, coords.longitude, label);
+      }
+      if (noteEl) {
+        noteEl.textContent = denied
+          ? "Location permission denied · Using fallback city below."
+          : "Location unavailable · Using fallback city below.";
+      }
+    } else if (noteEl) {
+      noteEl.textContent = "Off · Using fallback city below.";
+    }
+    return fetchWeather(state.settings.defaultCity);
+  }
+
   async function fetchWeather(city) {
     const q = (city || state.settings.defaultCity || "Bacolod City").trim();
     const candidates = [q, q.replace(/\s+city$/i, "").trim()].filter(Boolean);
@@ -326,22 +392,8 @@
       }
     }
     if (!place) throw new Error(`Couldn't find location "${q}".`);
-    const url = `https://api.open-meteo.com/v1/forecast?latitude=${place.latitude}&longitude=${place.longitude}&current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
-    const wr = await fetch(url);
-    if (!wr.ok) throw new Error("Weather service unavailable.");
-    const w = await wr.json();
-    const cur = w.current || {};
-    const daily = w.daily || {};
     const label = [place.name, place.admin1, place.country].filter(Boolean).join(", ");
-    return {
-      label,
-      tempC: cur.temperature_2m ?? 0,
-      feelsC: cur.apparent_temperature ?? cur.temperature_2m ?? 0,
-      humidity: cur.relative_humidity_2m ?? 0,
-      condition: weatherDesc(cur.weather_code ?? 0),
-      hiC: daily.temperature_2m_max ? daily.temperature_2m_max[0] : null,
-      loC: daily.temperature_2m_min ? daily.temperature_2m_min[0] : null,
-    };
+    return fetchWeatherByCoordinates(place.latitude, place.longitude, label);
   }
 
   function matchesTeamFilter(searchable, filter) {
@@ -495,9 +547,12 @@
       }
       case "get_weather": {
         try {
-          const w = await fetchWeather(args.city);
-          liveWeather = w;
-          updateTelemetryPill();
+          const explicitCity = (args.city || "").trim();
+          const w = explicitCity ? await fetchWeather(explicitCity) : await fetchWeatherAuto();
+          if (!explicitCity) {
+            liveWeather = w;
+            updateTelemetryPill();
+          }
           const range = w.hiC != null && w.loC != null ? ` Today's range: ${Math.round(w.loC)}°C – ${Math.round(w.hiC)}°C.` : "";
           return {
             text: `${w.label}: ${Math.round(w.tempC)}°C (feels like ${Math.round(w.feelsC)}°C), ${w.condition}, humidity ${w.humidity}%.${range}`,
@@ -1149,9 +1204,17 @@
     messagesList.scrollTop = messagesList.scrollHeight;
   }
 
+  function activeDisplayCityShort() {
+    if (liveWeather && liveWeather.label) {
+      const detected = liveWeather.label.split(",")[0].trim();
+      if (detected) return detected;
+    }
+    return (state.settings.defaultCity || "Bacolod").split(",")[0].trim();
+  }
+
   function updateGreeting() {
     const nick = state.settings.nickname || "boss";
-    const cityShort = (state.settings.defaultCity || "Bacolod").split(",")[0].trim();
+    const cityShort = activeDisplayCityShort();
     const wTag = liveWeather ? ` ${cityShort} is ${Math.round(liveWeather.tempC)}° and ${liveWeather.condition.toLowerCase()}.` : "";
     const openNotes = state.notes.filter((n) => !n.done).length;
     const nTag = openNotes ? ` You've got ${openNotes} open ${openNotes === 1 ? "note" : "notes"}.` : "";
@@ -1166,15 +1229,16 @@
   function updateTelemetryPill() {
     const pill = $("weatherPill");
     if (liveWeather) {
-      const cityShort = (state.settings.defaultCity || "Bacolod").split(",")[0].trim();
+      const cityShort = activeDisplayCityShort();
       pill.textContent = `${Math.round(liveWeather.tempC)}° · ${cityShort}`;
       pill.classList.remove("hidden");
     }
+    renderQuickChips();
     updateGreeting();
   }
 
   function renderQuickChips() {
-    const cityShort = (state.settings.defaultCity || "Bacolod").split(",")[0].trim();
+    const cityShort = activeDisplayCityShort();
     const chips = [
       "Valorant live scores",
       `Weather in ${cityShort}`,
@@ -1236,7 +1300,7 @@
     const box = $("briefingContent");
     box.innerHTML = `<p class="hint-text">Pulling live weather, Valorant ongoing matches, and PC game drops…</p>`;
     const [w, val, drops] = await Promise.all([
-      fetchWeather(state.settings.defaultCity).catch(() => null),
+      fetchWeatherAuto().catch(() => null),
       fetchValorantLiveBrief(),
       fetchGamingDrops(),
     ]);
@@ -1451,6 +1515,7 @@
   function syncSettingsUI() {
     document.documentElement.setAttribute("data-theme", state.settings.theme || "cyberViolet");
     $("setNickname").value = state.settings.nickname;
+    $("setUseLocation").checked = state.settings.useDeviceLocation !== false;
     $("setCity").value = state.settings.defaultCity;
     $("setTheme").value = state.settings.theme;
     $("setProvider").value = state.settings.provider;
@@ -1480,9 +1545,13 @@
       updateGreeting();
     };
     $("setNickname").onchange = (e) => update("nickname", e.target.value.trim() || "boss");
+    $("setUseLocation").onchange = (e) => {
+      update("useDeviceLocation", e.target.checked);
+      fetchWeatherAuto().then((w) => { liveWeather = w; updateTelemetryPill(); }).catch(() => {});
+    };
     $("setCity").onchange = (e) => {
       update("defaultCity", e.target.value.trim() || "Bacolod City");
-      fetchWeather(state.settings.defaultCity).then((w) => { liveWeather = w; updateTelemetryPill(); }).catch(() => {});
+      fetchWeatherAuto().then((w) => { liveWeather = w; updateTelemetryPill(); }).catch(() => {});
     };
     $("setTheme").onchange = (e) => update("theme", e.target.value);
     $("setProvider").onchange = (e) => update("provider", e.target.value);
@@ -1562,8 +1631,8 @@
     setStatus("idle");
     startAnimationLoop();
 
-    // Background weather warm-up
-    fetchWeather(state.settings.defaultCity)
+    // Background weather warm-up (uses current location if permitted, else fallback city)
+    fetchWeatherAuto()
       .then((w) => { liveWeather = w; updateTelemetryPill(); })
       .catch(() => {});
 

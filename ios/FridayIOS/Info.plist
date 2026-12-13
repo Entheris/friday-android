@@ -59,6 +59,8 @@
 	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>FRIDAY uses your approximate city-level location only when permitted to show accurate local weather upon opening.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>FRIDAY uses the microphone for hands-free voice commands and optional "Hey FRIDAY" wake word listening.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
