@@ -187,5 +187,15 @@ final class FridayCoreTests: XCTestCase {
             .init(trackId: "5sxzyd1SIx7COY68mfEO3y", title: "Alam Ko Na", artist: "DENȲ", popularity: 95),
         ]
         XCTAssertNil(SpotifyConnectClient.pickBestCandidate(query: "Isa Lang by Arthur Nery", candidates: wrongOnly))
+
+        // Regression test: query WITHOUT "by" ("Isa Lang Arthur Nery") must match all combined tokens (+110), not be rejected by partial title score
+        let noByWinner = SpotifyConnectClient.pickBestCandidate(query: "Isa Lang Arthur Nery", candidates: candidates)
+        XCTAssertEqual(noByWinner?.trackId, "0HAG6nIiEKd75yGpovuSJQ")
+
+        // Regression test: app-prefixed prompt ("Spotify play Isa Lang by Arthur Nery")
+        let appPrefixed = parser.parse("Spotify play Isa Lang by Arthur Nery")
+        XCTAssertEqual(appPrefixed?.toolName, FridayToolName.playMusic)
+        XCTAssertEqual(appPrefixed?.arguments["query"], "Isa Lang by Arthur Nery")
+        XCTAssertEqual(appPrefixed?.arguments["app"], "Spotify")
     }
 }

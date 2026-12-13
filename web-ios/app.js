@@ -85,6 +85,8 @@
   let silenceTimer = null;
   let latestTranscript = "";
   let liveAmplitude = 0;
+  let spotifyLastDiag = "";
+  let pendingSpotifyAutoplay = null; // { id, title, artist, ts }
 
   function saveState() {
     try {
@@ -263,15 +265,19 @@
       return { tool: "clock", args: {} };
     }
 
+    const playAppFirst = raw.match(/^(spotify|apple\s+music|youtube\s+music)\s*[,:;\-\s]+(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|song\s+)?(.+?)[\s.!?]*$/i);
+    if (playAppFirst && cleanMusicTail(playAppFirst[2])) {
+      return { tool: "play_music", args: { query: cleanMusicTail(playAppFirst[2]), app: playAppFirst[1] } };
+    }
     const playOn = raw.match(/^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|a\s+song\s+|song\s+|the\s+track\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|apple\s+music|youtube\s+music|music)(?:\s+(?:please|now|for\s+me|po))*[\s.!?]*$/i);
     if (playOn) {
       return { tool: "play_music", args: { query: cleanMusicTail(playOn[1]), app: playOn[2] } };
     }
-    const playSong = raw.match(/^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([\p{L}\p{N}\s'",&.\-]+)|([\p{L}\p{N}\s'",&.\-]{2,48}\s+by\s+[\p{L}\p{N}\s'",&.\-]{2,40}))[\s.!?]*$/iu);
+    const playSong = raw.match(/^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:(?:the\s+song|a\s+song|song|the\s+track|track|music)\s+([\p{L}\p{N}\s'",&.\-\u2018\u2019\u201C\u201D]+)|([\p{L}\p{N}\s'",&.\-\u2018\u2019\u201C\u201D]{2,48}\s+by\s+[\p{L}\p{N}\s'",&.\-\u2018\u2019\u201C\u201D]{2,40}))[\s.!?]*$/iu);
     if (playSong) {
       return { tool: "play_music", args: { query: cleanMusicTail(playSong[1] || playSong[2]) } };
     }
-    const playDirect = raw.match(/^(?:play|put\s+on)\s+(?:me\s+)?([\p{L}\p{N}][\p{L}\p{N}\s'",&.\-]{1,50})[\s.!?]*$/iu);
+    const playDirect = raw.match(/^(?:play|put\s+on)\s+(?:me\s+)?([\p{L}\p{N}][\p{L}\p{N}\s'",&.\-\u2018\u2019\u201C\u201D]{1,50})[\s.!?]*$/iu);
     if (playDirect) {
       const q = cleanMusicTail(playDirect[1]);
       const ql = q.toLowerCase();
@@ -536,8 +542,22 @@
   }
 
   // ---------- Spotify PKCE True Autoplay (Official Web API) ----------
+  const SPOTIFY_PKCE_KEY = "friday_sp_pkce_v1";
+
   function spotifyRedirectUri() {
-    return window.location.origin + window.location.pathname;
+    let path = (window.location.pathname || "/").replace(/\/index\.html$/i, "/");
+    if (!path.endsWith("/")) path += "/";
+    return window.location.origin + path;
+  }
+
+  function setSpotifyDiagnostic(msg) {
+    spotifyLastDiag = msg || "";
+    const note = $("spotifyStatusNote");
+    if (note && spotifyLastDiag) {
+      note.textContent = spotifyLastDiag;
+      const isErr = /failed|expired|error|http 4|premium|denied|not registered/i.test(spotifyLastDiag);
+      note.style.color = spotifyLastDiag.startsWith("✓") ? "#34d399" : (isErr ? "#f87171" : "");
+    }
   }
 
   function base64Url(buf) {
@@ -547,11 +567,40 @@
       .replace(/=+$/, "");
   }
 
+  function saveSpotifyPkceVerifier(verifier) {
+    try {
+      localStorage.setItem(SPOTIFY_PKCE_KEY, JSON.stringify({ verifier, ts: Date.now() }));
+    } catch {}
+    try {
+      sessionStorage.setItem("friday_sp_verifier", verifier);
+    } catch {}
+  }
+
+  function consumeSpotifyPkceVerifier() {
+    let verifier = "";
+    try {
+      const raw = localStorage.getItem(SPOTIFY_PKCE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.verifier && Date.now() - (parsed.ts || 0) < 15 * 60 * 1000) {
+          verifier = parsed.verifier;
+        }
+      }
+      localStorage.removeItem(SPOTIFY_PKCE_KEY);
+    } catch {}
+    if (!verifier) {
+      try {
+        verifier = sessionStorage.getItem("friday_sp_verifier") || "";
+        sessionStorage.removeItem("friday_sp_verifier");
+      } catch {}
+    }
+    return verifier;
+  }
+
   async function startSpotifyPkceLogin() {
     const clientId = (state.settings.spotifyClientId || "").trim();
-    const note = $("spotifyStatusNote");
     if (!clientId) {
-      if (note) note.textContent = "Paste your Spotify Developer Client ID first.";
+      setSpotifyDiagnostic("Paste your Spotify Developer Client ID first.");
       return;
     }
     const rand = new Uint8Array(48);
@@ -559,7 +608,7 @@
     const verifier = base64Url(rand);
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
     const challenge = base64Url(digest);
-    sessionStorage.setItem("friday_sp_verifier", verifier);
+    saveSpotifyPkceVerifier(verifier);
     const params = new URLSearchParams({
       client_id: clientId,
       response_type: "code",
@@ -573,12 +622,21 @@
 
   async function handleSpotifyCallbackIfPresent() {
     const params = new URLSearchParams(window.location.search);
+    const oauthErr = params.get("error");
     const code = params.get("code");
-    const verifier = sessionStorage.getItem("friday_sp_verifier");
-    const clientId = (state.settings.spotifyClientId || "").trim();
-    if (!code || !verifier || !clientId) return;
-    sessionStorage.removeItem("friday_sp_verifier");
+    if (!oauthErr && !code) return;
     window.history.replaceState({}, document.title, spotifyRedirectUri());
+
+    if (oauthErr) {
+      setSpotifyDiagnostic(`Spotify login error: ${oauthErr}. Check your Redirect URI (${spotifyRedirectUri()}) in Spotify Developer Dashboard.`);
+      return;
+    }
+    const verifier = consumeSpotifyPkceVerifier();
+    const clientId = (state.settings.spotifyClientId || "").trim();
+    if (!verifier || !clientId) {
+      setSpotifyDiagnostic("Spotify login completed in a separate Safari session — tap Connect Spotify again inside this tab.");
+      return;
+    }
     try {
       const body = new URLSearchParams({
         grant_type: "authorization_code",
@@ -592,22 +650,35 @@
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: body.toString(),
       });
-      if (!r.ok) return;
+      if (!r.ok) {
+        const raw = (await r.text()).slice(0, 120);
+        setSpotifyDiagnostic(`Spotify token exchange failed (HTTP ${r.status}): ${raw}`);
+        return;
+      }
       const j = await r.json();
       state.settings.spotifyAccessToken = j.access_token || "";
       if (j.refresh_token) state.settings.spotifyRefreshToken = j.refresh_token;
       state.settings.spotifyExpiresAt = Date.now() + (j.expires_in || 3600) * 1000;
       saveState();
+      setSpotifyDiagnostic("✓ Spotify connected — hands-free automatic playback enabled.");
       syncSettingsUI();
-    } catch {}
+    } catch (err) {
+      setSpotifyDiagnostic(`Spotify token network error: ${err.message || "failed"}`);
+    }
   }
 
-  async function getValidSpotifyToken() {
-    if (!state.settings.spotifyClientId || !state.settings.spotifyAccessToken) return null;
-    if (Date.now() < (state.settings.spotifyExpiresAt || 0) - 60000) {
-      return state.settings.spotifyAccessToken;
+  async function getValidSpotifyToken(forceRefresh = false) {
+    if (!state.settings.spotifyClientId || !state.settings.spotifyAccessToken) {
+      return { status: "not_linked", token: null, error: "" };
     }
-    if (!state.settings.spotifyRefreshToken) return null;
+    if (!forceRefresh && Date.now() < (state.settings.spotifyExpiresAt || 0) - 60000) {
+      return { status: "ok", token: state.settings.spotifyAccessToken, error: "" };
+    }
+    if (!state.settings.spotifyRefreshToken) {
+      const msg = "Spotify session expired — open Control Center and tap Connect Spotify.";
+      setSpotifyDiagnostic(msg);
+      return { status: "auth_expired", token: null, error: msg };
+    }
     try {
       const body = new URLSearchParams({
         grant_type: "refresh_token",
@@ -619,15 +690,22 @@
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
         body: body.toString(),
       });
-      if (!r.ok) return null;
+      if (!r.ok) {
+        const raw = (await r.text()).slice(0, 110);
+        const msg = `Spotify token refresh failed (HTTP ${r.status}): ${raw} — tap Connect Spotify in Control Center.`;
+        setSpotifyDiagnostic(msg);
+        return { status: "auth_expired", token: null, error: msg };
+      }
       const j = await r.json();
       state.settings.spotifyAccessToken = j.access_token || "";
       if (j.refresh_token) state.settings.spotifyRefreshToken = j.refresh_token;
       state.settings.spotifyExpiresAt = Date.now() + (j.expires_in || 3600) * 1000;
       saveState();
-      return state.settings.spotifyAccessToken;
-    } catch {
-      return null;
+      return { status: "ok", token: state.settings.spotifyAccessToken, error: "" };
+    } catch (err) {
+      const msg = `Spotify refresh network error: ${err.message || "offline"}`;
+      setSpotifyDiagnostic(msg);
+      return { status: "network_error", token: null, error: msg };
     }
   }
 
@@ -688,14 +766,14 @@
         if (hits === qTitleTokens.length) {
           score += 85;
           titleMatched = true;
-        } else if (hits * 2 >= qTitleTokens.length && qTitleTokens.length >= 2) {
-          score += 45;
+        } else if (!qArtist && qAllTokens.length >= 2 && qAllTokens.every((t) => cCombined.includes(t))) {
+          score += 110;
           titleMatched = true;
         } else if (!qArtist && cArtist === qTitle) {
           score += 90;
           titleMatched = true;
-        } else if (!qArtist && qAllTokens.length >= 2 && qAllTokens.every((t) => cCombined.includes(t))) {
-          score += 110;
+        } else if (hits * 2 >= qTitleTokens.length && qTitleTokens.length >= 2) {
+          score += 45;
           titleMatched = true;
         }
       }
@@ -730,7 +808,7 @@
       });
       if (!r.ok) return null;
       const j = await r.json();
-      const devices = j.devices || [];
+      const devices = (j.devices || []).filter((d) => d && d.id && !d.is_restricted);
       if (!devices.length) return null;
       devices.sort((a, b) => {
         if (!!a.is_active !== !!b.is_active) return a.is_active ? -1 : 1;
@@ -744,21 +822,130 @@
     }
   }
 
-  async function resolveAndPlaySpotifyWeb(query) {
-    const token = await getValidSpotifyToken();
-    if (!token) return null;
+  async function transferSpotifyPlaybackWeb(deviceId, token) {
     try {
-      const { title: qTitle, artist: qArtist } = splitSongTitleArtist(query);
-      const queriesToTry = qArtist ? [`track:${qTitle} artist:${qArtist}`, `${qTitle} ${qArtist}`] : [qTitle];
+      const r = await fetch("https://api.spotify.com/v1/me/player", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ device_ids: [deviceId], play: false }),
+      });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  async function playSpotifyTrackWeb(id, token) {
+    const tryPlay = (deviceId) =>
+      fetch(`https://api.spotify.com/v1/me/player/play${deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ uris: [`spotify:track:${id}`] }),
+      });
+
+    let pr = await tryPlay(null);
+    let activeDevName = "";
+    if (pr.status === 404) {
+      const dev = await findSpotifyDeviceWeb(token);
+      if (dev && dev.id) {
+        activeDevName = dev.name || "";
+        pr = await tryPlay(dev.id);
+        if (!pr.ok && (pr.status === 404 || pr.status === 403)) {
+          const transferred = await transferSpotifyPlaybackWeb(dev.id, token);
+          if (transferred) {
+            await new Promise((res) => setTimeout(res, 300));
+            pr = await tryPlay(dev.id);
+          }
+        }
+      }
+    }
+    if (pr.ok) return { kind: "playing", deviceName: activeDevName };
+    const errRaw = (await pr.text()).slice(0, 140);
+    if (pr.status === 401) return { kind: "auth_expired", status: 401, detail: errRaw };
+    if (pr.status === 403 && errRaw.toUpperCase().includes("PREMIUM")) {
+      return { kind: "premium_required", status: 403, detail: errRaw };
+    }
+    if (pr.status === 404) return { kind: "needs_wake", status: 404, detail: errRaw };
+    return { kind: "failed", status: pr.status, detail: errRaw };
+  }
+
+  async function retryPendingSpotifyAutoplay(track, btnEl) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = "Starting playback…";
+    }
+    const auth = await getValidSpotifyToken();
+    if (!auth.token) {
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = "Reconnect in Control Center";
+      }
+      return false;
+    }
+    const res = await playSpotifyTrackWeb(track.id, auth.token);
+    if (res.kind === "playing") {
+      pendingSpotifyAutoplay = null;
+      const devTag = res.deviceName ? ` (${res.deviceName})` : "";
+      setSpotifyDiagnostic(`✓ Auto-playing "${track.title}"${devTag}`);
+      if (btnEl) {
+        btnEl.textContent = `✓ Playing${devTag}`;
+        btnEl.disabled = true;
+      }
+      return true;
+    }
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = res.kind === "premium_required" ? "Premium required" : "▶ Play Now (Retry)";
+    }
+    if (res.kind === "premium_required") {
+      setSpotifyDiagnostic("Spotify HTTP 403: Spotify Premium is required for automatic play.");
+    } else if (res.kind === "needs_wake") {
+      setSpotifyDiagnostic("Spotify still sleeping (HTTP 404) — open Spotify once on iPhone, then tap Play Now.");
+    } else {
+      setSpotifyDiagnostic(`Spotify play HTTP ${res.status || "?"}: ${res.detail || "failed"}`);
+    }
+    return false;
+  }
+
+  async function resolveAndPlaySpotifyWeb(query) {
+    let auth = await getValidSpotifyToken();
+    if (auth.status === "not_linked") return null;
+    if (!auth.token) {
+      return {
+        text: auth.error || "Spotify session expired — open Control Center and tap Connect Spotify.",
+        source: "Spotify",
+        skipAutoSpeak: true,
+      };
+    }
+
+    try {
+      const { title: rawTitle, artist: rawArtist } = splitSongTitleArtist(query);
+      const qTitle = rawTitle.replace(/"/g, "").trim();
+      const qArtist = rawArtist.replace(/"/g, "").trim();
+      const queriesToTry = qArtist ? [`track:"${qTitle}" artist:"${qArtist}"`, `${qTitle} ${qArtist}`] : [qTitle];
       const collected = [];
       const seen = new Set();
       let matched = null;
+      let lastSearchErr = "";
 
       for (const qStr of queriesToTry) {
-        const sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(qStr)}&type=track&limit=10`, {
-          headers: { Authorization: `Bearer ${token}` },
+        let sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(qStr)}&type=track&limit=10`, {
+          headers: { Authorization: `Bearer ${auth.token}` },
         });
-        if (!sr.ok) continue;
+        if (sr.status === 401) {
+          auth = await getValidSpotifyToken(true);
+          if (auth.token) {
+            sr = await fetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(qStr)}&type=track&limit=10`, {
+              headers: { Authorization: `Bearer ${auth.token}` },
+            });
+          }
+        }
+        if (!sr.ok) {
+          const bodySnippet = (await sr.text()).slice(0, 120);
+          lastSearchErr = `Spotify search HTTP ${sr.status}: ${bodySnippet}`;
+          if (sr.status === 401 || sr.status === 403) break;
+          continue;
+        }
         const sj = await sr.json();
         for (const it of (sj.tracks && sj.tracks.items) || []) {
           if (it && it.id && !seen.has(it.id)) {
@@ -770,56 +957,98 @@
         if (matched) break;
       }
       if (!matched) matched = pickBestSpotifyCandidate(query, collected, 65);
-      if (!matched) return null;
-
-      const { id, title, artist } = matched;
-      const trackUrl = `https://open.spotify.com/track/${id}`;
-
-      const tryPlay = (deviceId) =>
-        fetch(`https://api.spotify.com/v1/me/player/play${deviceId ? `?device_id=${encodeURIComponent(deviceId)}` : ""}`, {
-          method: "PUT",
-          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ uris: [`spotify:track:${id}`] }),
-        });
-
-      let pr = await tryPlay(null);
-      let activeDevName = "";
-      if (pr.status === 404) {
-        const dev = await findSpotifyDeviceWeb(token);
-        if (dev && dev.id) {
-          pr = await tryPlay(dev.id);
-          activeDevName = dev.name || "";
+      if (!matched) {
+        if (lastSearchErr) {
+          setSpotifyDiagnostic(lastSearchErr);
+          const extra = lastSearchErr.includes("HTTP 403")
+            ? " Check that your Spotify account email is allowlisted in Spotify Developer Dashboard → User Management."
+            : lastSearchErr.includes("HTTP 401")
+              ? " Open Control Center and tap Connect Spotify to refresh your login."
+              : "";
+          return {
+            text: `Spotify couldn't search right now (${lastSearchErr}).${extra}`,
+            source: "Spotify",
+            actionUrl: `https://open.spotify.com/search/${encodeURIComponent(query)}`,
+            actionLabel: `Open "${query}" in Spotify`,
+            skipAutoSpeak: true,
+          };
         }
-      }
-
-      if (pr.ok) {
+        setSpotifyDiagnostic(`Spotify search returned ${collected.length} tracks but none matched "${query}".`);
         return {
-          text: `Now playing "${title}"${artist ? ` by ${artist}` : ""} on Spotify${activeDevName ? ` (${activeDevName})` : ""}.`,
+          text: `Spotify didn't return an exact match for "${query}" (${collected.length} candidates checked). Tap below to check Spotify directly.`,
           source: "Spotify",
-          actionUrl: trackUrl,
-          actionLabel: `View "${title}" in Spotify`,
+          actionUrl: `https://open.spotify.com/search/${encodeURIComponent(query)}`,
+          actionLabel: `Search "${query}" in Spotify`,
           skipAutoSpeak: true,
         };
       }
-      const errText = (await pr.text()).toUpperCase();
-      if (pr.status === 403 && errText.includes("PREMIUM")) {
+
+      const { id, title, artist } = matched;
+      const webTrackUrl = `https://open.spotify.com/track/${id}`;
+      const playOutcome = await playSpotifyTrackWeb(id, auth.token);
+
+      if (playOutcome.kind === "playing") {
+        pendingSpotifyAutoplay = null;
+        const devTag = playOutcome.deviceName ? ` (${playOutcome.deviceName})` : "";
+        setSpotifyDiagnostic(`✓ Auto-playing "${title}"${devTag}`);
         return {
-          text: `Found "${title}"${artist ? ` by ${artist}` : ""} on Spotify (Spotify Premium is required by Spotify for automatic play control).`,
+          text: `Now playing "${title}"${artist ? ` by ${artist}` : ""} on Spotify${devTag}.`,
           source: "Spotify",
-          actionUrl: trackUrl,
+          actionUrl: webTrackUrl,
           actionLabel: `Open "${title}" in Spotify`,
           skipAutoSpeak: true,
         };
       }
+      if (playOutcome.kind === "premium_required") {
+        setSpotifyDiagnostic("Spotify HTTP 403: Spotify Premium is required by Spotify for automatic playback.");
+        return {
+          text: `Found "${title}"${artist ? ` by ${artist}` : ""} on Spotify — Spotify requires Spotify Premium for automatic play control on iOS.`,
+          source: "Spotify",
+          actionUrl: webTrackUrl,
+          actionLabel: `Open "${title}" in Spotify`,
+          skipAutoSpeak: true,
+        };
+      }
+      if (playOutcome.kind === "auth_expired") {
+        setSpotifyDiagnostic("Spotify session expired (HTTP 401) — tap Connect Spotify in Control Center.");
+        return {
+          text: `Found "${title}"${artist ? ` by ${artist}` : ""}, but your Spotify session expired. Reconnect Spotify in Control Center for autoplay.`,
+          source: "Spotify",
+          actionUrl: webTrackUrl,
+          actionLabel: `Open "${title}" in Spotify`,
+          skipAutoSpeak: true,
+        };
+      }
+      if (playOutcome.kind === "needs_wake") {
+        pendingSpotifyAutoplay = { id, title, artist, ts: Date.now() };
+        setSpotifyDiagnostic(`iPhone Spotify is asleep (HTTP 404). Tap "Wake & Auto-Play" to launch Spotify & start "${title}".`);
+        return {
+          text: `Found "${title}"${artist ? ` by ${artist}` : ""} — Spotify is asleep on your iPhone right now. Tap "Wake & Auto-Play" below (or play once in Spotify so Spotify Connect stays awake).`,
+          source: "Spotify",
+          actionUrl: webTrackUrl,
+          actionLabel: `Wake & Auto-Play "${title}"`,
+          spotifyTrack: { id, title, artist, webUrl: webTrackUrl },
+          skipAutoSpeak: true,
+        };
+      }
+      setSpotifyDiagnostic(`Spotify play HTTP ${playOutcome.status || "?"}: ${playOutcome.detail || "failed"}`);
       return {
-        text: `Found "${title}"${artist ? ` by ${artist}` : ""}. Tap below to open Spotify (tip: play a song once in Spotify first so Spotify Connect stays awake on your iPhone).`,
+        text: `Found "${title}"${artist ? ` by ${artist}` : ""} (Spotify HTTP ${playOutcome.status || "?"}: ${playOutcome.detail || "playback unavailable"}).`,
         source: "Spotify",
-        actionUrl: trackUrl,
-        actionLabel: `Play "${title}" in Spotify`,
+        actionUrl: webTrackUrl,
+        actionLabel: `Open "${title}" in Spotify`,
+        spotifyTrack: { id, title, artist, webUrl: webTrackUrl },
         skipAutoSpeak: true,
       };
-    } catch {
-      return null;
+    } catch (err) {
+      setSpotifyDiagnostic(`Spotify error: ${err.message || "network failed"}`);
+      return {
+        text: `Spotify request failed (${err.message || "network error"}).`,
+        source: "Spotify",
+        actionUrl: `https://open.spotify.com/search/${encodeURIComponent(query)}`,
+        actionLabel: `Search "${query}" in Spotify`,
+        skipAutoSpeak: true,
+      };
     }
   }
 
@@ -1046,6 +1275,7 @@
         sources: res.source ? [res.source] : [],
         actionUrl: res.actionUrl,
         actionLabel: res.actionLabel,
+        spotifyTrack: res.spotifyTrack || null,
         skipAutoSpeak: !!res.skipAutoSpeak,
       };
     }
@@ -1091,12 +1321,13 @@
     const evidence = [];
     let actionUrl = null;
     let actionLabel = null;
+    let spotifyTrack = null;
     let skipAutoSpeak = false;
 
     for (let round = 0; round < 3; round++) {
       const res = await callGemini(history, prompt, toolRounds, true);
       if (res.kind === "text") {
-        return { content: res.text, sources, actionUrl, actionLabel, skipAutoSpeak };
+        return { content: res.text, sources, actionUrl, actionLabel, spotifyTrack, skipAutoSpeak };
       }
       setStatus("thinking", friendlyCue(res.calls[0].name));
       const responseParts = [];
@@ -1106,13 +1337,14 @@
         if (out.actionUrl) {
           actionUrl = out.actionUrl;
           actionLabel = out.actionLabel;
+          spotifyTrack = out.spotifyTrack || null;
           skipAutoSpeak = !!out.skipAutoSpeak;
         }
         evidence.push(`[${call.name}]\n${out.text}`);
         responseParts.push({ functionResponse: { name: call.name, response: { status: "ok", result: out.text } } });
       }
       if (res.calls.length === 1 && res.calls[0].name === "play_music") {
-        return { content: evidence[evidence.length - 1].replace(/^\[play_music\]\n/, ""), sources, actionUrl, actionLabel, skipAutoSpeak: true };
+        return { content: evidence[evidence.length - 1].replace(/^\[play_music\]\n/, ""), sources, actionUrl, actionLabel, spotifyTrack, skipAutoSpeak: true };
       }
       toolRounds.push([res.content, responseParts]);
     }
@@ -1121,7 +1353,7 @@
     setStatus("thinking", "Synthesizing verified answer…");
     const synthPrompt = `User asked: "${prompt}"\n\nVerified live tool results:\n${evidence.join("\n\n")}\n\nRespond clearly as FRIDAY grounded strictly in the live data above.`;
     const finalRes = await callGemini(history, synthPrompt, [], false);
-    return { content: finalRes.text || evidence.join("\n\n"), sources, actionUrl, actionLabel, skipAutoSpeak };
+    return { content: finalRes.text || evidence.join("\n\n"), sources, actionUrl, actionLabel, spotifyTrack, skipAutoSpeak };
   }
 
   function friendlyCue(tool) {
@@ -1432,6 +1664,7 @@
         sources: res.sources || [],
         actionUrl: res.actionUrl || null,
         actionLabel: res.actionLabel || null,
+        spotifyTrack: res.spotifyTrack || null,
         timestamp: Date.now(),
       });
       setStatus("idle");
@@ -1515,14 +1748,41 @@
           body.textContent = block;
           card.appendChild(body);
 
-          if (idx === blocks.length - 1 && msg.actionUrl) {
-            const a = document.createElement("a");
-            a.className = "action-link-btn";
-            a.href = msg.actionUrl;
-            a.target = "_blank";
-            a.rel = "noopener";
-            a.textContent = msg.actionLabel || "Open Link";
-            card.appendChild(a);
+          if (idx === blocks.length - 1 && (msg.actionUrl || msg.spotifyTrack)) {
+            const row = document.createElement("div");
+            row.className = "action-btn-row";
+            if (msg.actionUrl) {
+              const a = document.createElement("a");
+              a.className = "action-link-btn";
+              a.href = msg.actionUrl;
+              if (!msg.actionUrl.startsWith("spotify:")) {
+                a.target = "_blank";
+                a.rel = "noopener";
+              }
+              a.textContent = msg.actionLabel || "Open Link";
+              if (msg.spotifyTrack && (msg.actionUrl.includes("/track/") || msg.actionUrl.startsWith("spotify:track:"))) {
+                a.onclick = () => {
+                  pendingSpotifyAutoplay = { ...msg.spotifyTrack, ts: Date.now() };
+                  [1300, 2800, 4600].forEach((ms) => {
+                    setTimeout(() => {
+                      if (pendingSpotifyAutoplay && pendingSpotifyAutoplay.id === msg.spotifyTrack.id) {
+                        retryPendingSpotifyAutoplay(msg.spotifyTrack, null);
+                      }
+                    }, ms);
+                  });
+                };
+              }
+              row.appendChild(a);
+            }
+            if (msg.spotifyTrack) {
+              const retryBtn = document.createElement("button");
+              retryBtn.type = "button";
+              retryBtn.className = "action-link-btn action-retry-btn";
+              retryBtn.textContent = "▶ Play Now";
+              retryBtn.onclick = () => retryPendingSpotifyAutoplay(msg.spotifyTrack, retryBtn);
+              row.appendChild(retryBtn);
+            }
+            card.appendChild(row);
           }
 
           if (idx === blocks.length - 1 && footerStr) {
@@ -1867,9 +2127,17 @@
     $("setSpotifyClientId").value = state.settings.spotifyClientId || "";
     const spConnected = !!(state.settings.spotifyClientId && state.settings.spotifyAccessToken);
     $("disconnectSpotifyBtn").classList.toggle("hidden", !spConnected);
-    $("spotifyStatusNote").textContent = spConnected
-      ? "✓ Spotify Connect active — FRIDAY auto-plays songs directly on your active Spotify device."
-      : `Link your free Spotify Developer Client ID once (Redirect URI: ${spotifyRedirectUri()}) for true automatic track playback on iOS.`;
+    const testSpBtn = $("testSpotifyBtn");
+    if (testSpBtn) testSpBtn.classList.toggle("hidden", !spConnected);
+    const spNote = $("spotifyStatusNote");
+    if (spotifyLastDiag) {
+      setSpotifyDiagnostic(spotifyLastDiag);
+    } else if (spNote) {
+      spNote.style.color = spConnected ? "#34d399" : "";
+      spNote.textContent = spConnected
+        ? "✓ Spotify Connect active — FRIDAY auto-plays songs directly on your active Spotify device."
+        : `Link your free Spotify Developer Client ID once (Redirect URI: ${spotifyRedirectUri()}) for true automatic track playback on iOS.`;
+    }
     populateVoiceSelect();
 
     $("geminiFields").classList.toggle("hidden", state.settings.provider !== "gemini");
@@ -1923,9 +2191,18 @@
       state.settings.spotifyAccessToken = "";
       state.settings.spotifyRefreshToken = "";
       state.settings.spotifyExpiresAt = 0;
+      spotifyLastDiag = "";
+      pendingSpotifyAutoplay = null;
       saveState();
       syncSettingsUI();
     };
+    const testSpBtn = $("testSpotifyBtn");
+    if (testSpBtn) {
+      testSpBtn.onclick = () => {
+        closeModal("settingsModal");
+        submitPrompt("Play Isa Lang by Arthur Nery on Spotify");
+      };
+    }
 
     $("loadVoicesBtn").onclick = async () => {
       const key = state.settings.elevenKey.trim();
@@ -2036,6 +2313,13 @@
     });
     document.querySelectorAll(".sheet-backdrop").forEach((bg) => {
       bg.onclick = (e) => { if (e.target === bg) bg.classList.add("hidden"); };
+    });
+
+    // When user wakes Spotify and returns to FRIDAY within 45s, auto-fire pending Connect playback
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && pendingSpotifyAutoplay && Date.now() - pendingSpotifyAutoplay.ts < 45000) {
+        retryPendingSpotifyAutoplay(pendingSpotifyAutoplay, null);
+      }
     });
   }
 

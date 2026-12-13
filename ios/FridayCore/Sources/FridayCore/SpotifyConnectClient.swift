@@ -130,14 +130,25 @@ public struct SpotifyConnectClient: Sendable {
         }
     }
 
-    /// Official Spotify `/v1/search` with structured `track:... artist:...` query (strips literal "by"),
-    /// fetches up to 10 candidates, and strictly verifies title + artist match so unrelated songs
-    /// (e.g. returning "Alam Ko Na" by DENY for "Isa Lang by Arthur Nery") are NEVER returned.
-    public func searchTrack(query: String, accessToken: String) async throws -> SpotifyTrackResolved? {
-        let (qTitle, qArtist) = Self.splitTitleAndArtist(query)
+    public struct SpotifySearchResult: Sendable {
+        public let track: SpotifyTrackResolved?
+        public let diagnostic: String?
+
+        public init(track: SpotifyTrackResolved?, diagnostic: String? = nil) {
+            self.track = track
+            self.diagnostic = diagnostic
+        }
+    }
+
+    /// Official Spotify `/v1/search` with quoted `track:"..." artist:"..."` + unquoted fallback (strips literal "by"),
+    /// fetches up to 10 candidates, strictly verifies title + artist match, and surfaces exact HTTP diagnostics.
+    public func searchTrackDetailed(query: String, accessToken: String) async -> SpotifySearchResult {
+        let (rawTitle, rawArtist) = Self.splitTitleAndArtist(query)
+        let qTitle = rawTitle.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let qArtist = rawArtist.replacingOccurrences(of: "\"", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         var queriesToTry: [String] = []
         if !qArtist.isEmpty {
-            queriesToTry.append("track:\(qTitle) artist:\(qArtist)")
+            queriesToTry.append("track:\"\(qTitle)\" artist:\"\(qArtist)\"")
             queriesToTry.append("\(qTitle) \(qArtist)")
         } else {
             queriesToTry.append(qTitle)
@@ -145,51 +156,65 @@ public struct SpotifyConnectClient: Sendable {
 
         var collected: [SpotifySearchCandidate] = []
         var seenIds: Set<String> = []
+        var lastError: String?
 
         for q in queriesToTry {
-            let batch = try await rawSearchTracks(q: q, accessToken: accessToken, limit: 10)
+            let (batch, err) = await rawSearchTracks(q: q, accessToken: accessToken, limit: 10)
+            if let err { lastError = err }
             for item in batch where seenIds.insert(item.trackId).inserted {
                 collected.append(item)
             }
             if let verified = Self.pickBestCandidate(query: query, candidates: collected, minScore: 95) {
-                return verified
+                return SpotifySearchResult(track: verified, diagnostic: nil)
             }
         }
-        return Self.pickBestCandidate(query: query, candidates: collected, minScore: 65)
+        if let verified = Self.pickBestCandidate(query: query, candidates: collected, minScore: 65) {
+            return SpotifySearchResult(track: verified, diagnostic: nil)
+        }
+        return SpotifySearchResult(track: nil, diagnostic: lastError)
     }
 
-    private func rawSearchTracks(q: String, accessToken: String, limit: Int) async throws -> [SpotifySearchCandidate] {
+    public func searchTrack(query: String, accessToken: String) async throws -> SpotifyTrackResolved? {
+        await searchTrackDetailed(query: query, accessToken: accessToken).track
+    }
+
+    private func rawSearchTracks(q: String, accessToken: String, limit: Int) async -> ([SpotifySearchCandidate], String?) {
         var comps = URLComponents(string: "https://api.spotify.com/v1/search")
         comps?.queryItems = [
             URLQueryItem(name: "q", value: q),
             URLQueryItem(name: "type", value: "track"),
             URLQueryItem(name: "limit", value: String(limit)),
         ]
-        guard let url = comps?.url else { return [] }
+        guard let url = comps?.url else { return ([], "Invalid search URL") }
         var req = URLRequest(url: url)
         req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         req.timeoutInterval = 8
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        if code == 401 {
-            throw NSError(domain: "SpotifyAPI", code: 401, userInfo: [NSLocalizedDescriptionKey: "Spotify session expired."])
-        }
-        guard (200...299).contains(code),
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tracks = root["tracks"] as? [String: Any],
-              let items = tracks["items"] as? [[String: Any]] else {
-            return []
-        }
-        return items.compactMap { item in
-            guard let id = item["id"] as? String, !id.isEmpty,
-                  let title = item["name"] as? String, !title.isEmpty else {
-                return nil
+        do {
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200...299).contains(code) else {
+                let raw = String(data: data, encoding: .utf8) ?? ""
+                return ([], "Spotify search HTTP \(code): \(String(raw.prefix(110)))")
             }
-            let artists = (item["artists"] as? [[String: Any]] ?? [])
-                .compactMap { $0["name"] as? String }
-                .joined(separator: ", ")
-            let pop = (item["popularity"] as? NSNumber)?.intValue ?? 50
-            return SpotifySearchCandidate(trackId: id, title: title, artist: artists, popularity: pop)
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tracks = root["tracks"] as? [String: Any],
+                  let items = tracks["items"] as? [[String: Any]] else {
+                return ([], "Unexpected Spotify search response")
+            }
+            let mapped = items.compactMap { item -> SpotifySearchCandidate? in
+                guard let id = item["id"] as? String, !id.isEmpty,
+                      let title = item["name"] as? String, !title.isEmpty else {
+                    return nil
+                }
+                let artists = (item["artists"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["name"] as? String }
+                    .joined(separator: ", ")
+                let pop = (item["popularity"] as? NSNumber)?.intValue ?? 50
+                return SpotifySearchCandidate(trackId: id, title: title, artist: artists, popularity: pop)
+            }
+            return (mapped, nil)
+        } catch {
+            return ([], "Spotify network error: \(error.localizedDescription)")
         }
     }
 
@@ -245,16 +270,16 @@ public struct SpotifyConnectClient: Sendable {
                 if hitCount == qTitleTokens.count {
                     score += 85
                     titleMatched = true
-                } else if hitCount * 2 >= qTitleTokens.count && qTitleTokens.count >= 2 {
-                    score += 45
+                } else if qArtist.isEmpty && qAllTokens.count >= 2 && qAllTokens.allSatisfy({ cCombined.contains($0) }) {
+                    // Query like "Isa Lang Arthur Nery" without "by" — must run BEFORE partial hitCount!
+                    score += 110
                     titleMatched = true
                 } else if qArtist.isEmpty && cArtist == qTitle {
                     // User asked for an artist name directly (e.g. "play Arthur Nery")
                     score += 90
                     titleMatched = true
-                } else if qArtist.isEmpty && qAllTokens.count >= 2 && qAllTokens.allSatisfy({ cCombined.contains($0) }) {
-                    // Query like "Isa Lang Arthur Nery" without "by"
-                    score += 110
+                } else if hitCount * 2 >= qTitleTokens.count && qTitleTokens.count >= 2 {
+                    score += 45
                     titleMatched = true
                 }
             }
@@ -328,11 +353,18 @@ public struct SpotifyConnectClient: Sendable {
                 return .premiumRequired(track: track)
             }
             if code == 404 {
-                // Check if a known idle device exists we can target directly
+                // Check if a known idle device exists we can target directly (with transfer fallback)
                 if deviceId == nil, let idle = await findPreferredDevice(accessToken: accessToken) {
                     let retry = await playTrackUri(track: track, accessToken: accessToken, deviceId: idle.id)
                     if case .playingNow(let t, _) = retry {
                         return .playingNow(track: t, deviceName: idle.name)
+                    }
+                    if await transferPlayback(deviceId: idle.id, accessToken: accessToken) {
+                        try? await Task.sleep(nanoseconds: 300_000_000)
+                        let retry2 = await playTrackUri(track: track, accessToken: accessToken, deviceId: idle.id)
+                        if case .playingNow(let t, _) = retry2 {
+                            return .playingNow(track: t, deviceName: idle.name)
+                        }
                     }
                 }
                 return .needsDeviceWake(track: track)
@@ -341,6 +373,24 @@ public struct SpotifyConnectClient: Sendable {
         } catch {
             return .failed(error.localizedDescription)
         }
+    }
+
+    public func transferPlayback(deviceId: String, accessToken: String) async -> Bool {
+        guard let url = URL(string: "https://api.spotify.com/v1/me/player") else { return false }
+        var req = URLRequest(url: url)
+        req.httpMethod = "PUT"
+        req.timeoutInterval = 6
+        req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "device_ids": [deviceId],
+            "play": false,
+        ])
+        guard let (_, resp) = try? await URLSession.shared.data(for: req),
+              let code = (resp as? HTTPURLResponse)?.statusCode else {
+            return false
+        }
+        return (200...299).contains(code)
     }
 
     public func findPreferredDevice(accessToken: String) async -> (id: String, name: String)? {
@@ -354,7 +404,8 @@ public struct SpotifyConnectClient: Sendable {
               let devices = root["devices"] as? [[String: Any]] else {
             return nil
         }
-        let ordered = devices.sorted { a, b in
+        let controllable = devices.filter { ($0["is_restricted"] as? Bool) != true }
+        let ordered = controllable.sorted { a, b in
             let aAct = (a["is_active"] as? Bool) == true
             let bAct = (b["is_active"] as? Bool) == true
             if aAct != bAct { return aAct }

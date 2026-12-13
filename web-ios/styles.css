@@ -379,9 +379,15 @@ html, body {
   opacity: 0.72;
 }
 
+.action-btn-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .action-link-btn {
   display: inline-block;
-  margin-top: 8px;
   padding: 7px 13px;
   border-radius: 999px;
   background: rgba(16, 185, 129, 0.2);
@@ -390,6 +396,14 @@ html, body {
   font-size: 12.5px;
   font-weight: 700;
   text-decoration: none;
+}
+
+.action-retry-btn {
+  cursor: pointer;
+  font-family: inherit;
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
 }
 
 /* Listening Dock */

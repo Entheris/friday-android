@@ -2,6 +2,17 @@
 
 All notable changes, verified test status, and known limitations for FRIDAY are tracked honestly here. No feature is labeled "working on real hardware" until exercised on an actual physical device.
 
+## [1.9.4-alpha.1] — iOS-Only Spotify Autoplay Reliability, Background Wake Retry & Exact Diagnostics
+- **Fixed Native iOS Autoplay Freezing When Waking Spotify (`FridayViewModel.swift`, `SpotifyConnectClient.swift`, `FridayBrain.swift`, `BriefingAndSettingsViews.swift`):**
+  - Wrapped `wakeSpotifyAndPlay` in `UIApplication.shared.beginBackgroundTask(withName: "FridaySpotifyAutoplay")` so iOS keeps FRIDAY alive while Spotify boots and registers on Spotify Connect, retrying playback with automatic `PUT /v1/me/player` device transfer (and filtering out `is_restricted` devices) until the track starts playing.
+  - Fixed a scoring-order bug in `pickBestCandidate` where queries without `"by"` (e.g. `"Isa Lang Arthur Nery"`) hit the partial-title branch (`+45`) instead of the full combined title+artist match (`+110`) and got rejected back to Spotify Search.
+  - Switched `/v1/search` to quoted `track:"<title>" artist:"<artist>"` + unquoted fallback, added fast sequential gzipped Kworb PH-first totals lookup, added `"Spotify play <song>"` local fast-path parsing, surfaced exact Spotify HTTP/auth diagnostics in Control Center (zero silent Search drops), and added a 1-tap **Test Autoplay (Isa Lang)** button.
+- **Fixed iOS Safari Web App / PWA Spotify PKCE & Wake-to-Play (`web-ios/app.js`, `web-ios/index.html`, `web-ios/styles.css`, `web-ios/sw.js`):**
+  - Moved the PKCE `code_verifier` from `sessionStorage` to `localStorage` (with 15-min expiry) and normalized `spotifyRedirectUri()` (stripping `/index.html`, guaranteeing trailing `/`) + skipped caching `?code=` callback URLs in `sw.js` so iPhone Home Screen PWA → Safari Spotify OAuth never loses its verifier.
+  - Surfaced exact Spotify OAuth / token-refresh / search / playback HTTP errors (`401`, `403`, `404`, `429`) instead of silently falling back to `open.spotify.com/search/`.
+  - Added automatic `PUT /v1/me/player` playback transfer, direct `spotify:track:<id>` **Wake & Auto-Play** + inline **`▶ Play Now`** retry buttons + `visibilitychange` auto-play trigger when waking a sleeping iPhone Spotify app, and a **Test Autoplay** button in Control Center.
+- *Note: iOS-only release — Android source code untouched.*
+
 ## [1.9.3-alpha.1] — Fix iOS Voice Transcription (en-PH + OPM Vocabulary) & Spotify Exact Song Accuracy
 - **Fixed Wrong Spotify Song Matches (e.g. `"Isa Lang by Arthur Nery"` returning `"Alam Ko Na"` by DENȲ):**
   - Replaced single-result raw `q="Isa Lang by Arthur Nery"&limit=1` search (where Spotify treated literal `"by"` as a keyword and blindly returned `items[0]`) with structured `track:<title> artist:<artist>` + `<title> <artist>` queries (`limit=10`) and a strict relevance scorer that verifies title & artist match, penalizes karaoke/cover/sped-up noise, and hard-rejects mismatched artists (`-130`) across both Native iOS (`SpotifyConnectClient.swift`) and the Safari Web App (`web-ios/app.js`).

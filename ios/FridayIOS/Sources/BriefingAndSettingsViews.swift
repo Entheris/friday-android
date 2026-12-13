@@ -123,6 +123,10 @@ struct ControlCenterSheetView: View {
             saveFeedback = "ElevenLabs: " + vm.saveSecret(elevenKeyInput, for: .elevenLabsApiKey)
             elevenKeyInput = ""
         }
+        if !spotifyClientIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            saveFeedback = "Spotify Client ID: " + vm.saveSecret(spotifyClientIdInput, for: .spotifyClientId)
+            spotifyClientIdInput = ""
+        }
     }
 
     var body: some View {
@@ -318,6 +322,11 @@ struct ControlCenterSheetView: View {
                     .textInputAutocapitalization(.never)
 
                     if vm.isSpotifyConnected {
+                        Button("Test Autoplay (Isa Lang)") {
+                            flushPendingKeys()
+                            dismiss()
+                            vm.testSpotifyAutoplay()
+                        }
                         Button("Reconnect Spotify Account") {
                             let cid = spotifyClientIdInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 ? vm.savedSpotifyClientId
@@ -338,9 +347,15 @@ struct ControlCenterSheetView: View {
                     }
 
                     if !vm.spotifyStatusMessage.isEmpty {
-                        Text(vm.spotifyStatusMessage)
+                        let diag = vm.spotifyStatusMessage
+                        let isErr = diag.localizedCaseInsensitiveContains("failed")
+                            || diag.localizedCaseInsensitiveContains("expired")
+                            || diag.localizedCaseInsensitiveContains("HTTP 4")
+                            || diag.localizedCaseInsensitiveContains("Premium")
+                            || diag.localizedCaseInsensitiveContains("not connected")
+                        Text(diag)
                             .font(.caption)
-                            .foregroundColor(vm.spotifyStatusMessage.contains("failed") ? .red : .cyan)
+                            .foregroundColor(diag.hasPrefix("✓") ? .green : (isErr ? .red : .cyan))
                     }
                 }
 
@@ -412,7 +427,7 @@ struct ControlCenterSheetView: View {
                 }
 
                 Section("About FRIDAY iOS") {
-                    LabeledContent("Version", value: "1.9.3-alpha.1")
+                    LabeledContent("Version", value: "1.9.4-alpha.1")
                     LabeledContent("Minimum iOS", value: "iOS 16.0+")
                     LabeledContent("Privacy", value: "On-device vault · Zero embedded keys")
                 }

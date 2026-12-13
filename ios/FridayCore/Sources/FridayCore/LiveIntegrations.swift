@@ -29,7 +29,6 @@ public actor FridayLiveIntegrations {
     private let session: URLSession
     private var spotifyTrackCache: [String: SpotifyTrackResolved] = [:]
     private var dailyChartsCache: [String: (Date, [(title: String, artist: String, trackId: String, streams: String)])] = [:]
-    private var totalsCatalogCache: (Date, [(title: String, artist: String, trackId: String, streams: String)])?
 
     public init(session: URLSession? = nil) {
         if let session {
@@ -371,12 +370,26 @@ public actor FridayLiveIntegrations {
         async let phRows = loadKworbDaily(code: "ph")
         async let glRows = loadKworbDaily(code: "global")
         let combined = await phRows + glRows
-        if let match = Self.bestChartMatch(query: cleaned, rows: combined, minScore: 85) {
+        if let match = Self.bestChartMatch(query: cleaned, rows: combined, minScore: 70) {
             spotifyTrackCache[normKey] = match
             return match
         }
 
-        // L2: Fast DuckDuckGo Lite with Safari UA + percent-unescaping
+        // L2: Kworb PH historical totals (~180KB gzipped, fast, covers 10,000+ OPM + global hits like Mr. Loverman & Isa Lang!)
+        let phTotals = await fetchKworbTotals(code: "ph")
+        if let hit = Self.bestChartMatch(query: cleaned, rows: phTotals, minScore: 70) {
+            spotifyTrackCache[normKey] = hit
+            return hit
+        }
+
+        // L3: Kworb Global historical totals fallback
+        let glTotals = await fetchKworbTotals(code: "global")
+        if let hit = Self.bestChartMatch(query: cleaned, rows: glTotals, minScore: 70) {
+            spotifyTrackCache[normKey] = hit
+            return hit
+        }
+
+        // L4: Fast DuckDuckGo Lite with Safari UA + percent-unescaping
         if let encoded = "site:open.spotify.com/track \(cleaned)".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
            let url = URL(string: "https://lite.duckduckgo.com/lite/?q=\(encoded)") {
             var req = URLRequest(url: url)
@@ -391,19 +404,6 @@ public actor FridayLiveIntegrations {
                     return hit
                 }
             }
-        }
-
-        // L3: Kworb PH + Global historical totals catalog (25,000+ songs — covers Mr. Loverman, classics, OPM, indie!)
-        let totals = await loadKworbTotalsCatalog()
-        if let hit = Self.bestChartMatch(query: cleaned, rows: totals, minScore: 70) {
-            spotifyTrackCache[normKey] = hit
-            return hit
-        }
-
-        // Relaxed L1 fallback if score >= 65
-        if let relaxed = Self.bestChartMatch(query: cleaned, rows: combined, minScore: 65) {
-            spotifyTrackCache[normKey] = relaxed
-            return relaxed
         }
         return nil
     }
@@ -424,29 +424,26 @@ public actor FridayLiveIntegrations {
         return (title, artist, trackURL)
     }
 
-    private func loadKworbTotalsCatalog() async -> [(title: String, artist: String, trackId: String, streams: String)] {
-        if let cached = totalsCatalogCache, Date().timeIntervalSince(cached.0) < 21_600 {
-            return cached.1
-        }
-        async let phCat = fetchKworbTotals(code: "ph")
-        async let glCat = fetchKworbTotals(code: "global")
-        let merged = await phCat + glCat
-        if !merged.isEmpty {
-            totalsCatalogCache = (Date(), merged)
-        }
-        return merged
-    }
+    private var totalsByCodeCache: [String: (Date, [(title: String, artist: String, trackId: String, streams: String)])] = [:]
 
     private func fetchKworbTotals(code: String) async -> [(title: String, artist: String, trackId: String, streams: String)] {
+        if let cached = totalsByCodeCache[code], Date().timeIntervalSince(cached.0) < 21_600 {
+            return cached.1
+        }
         guard let url = URL(string: "https://kworb.net/spotify/country/\(code)_daily_totals.html") else { return [] }
         var req = URLRequest(url: url)
-        req.timeoutInterval = 6
+        req.timeoutInterval = 10
         req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        req.setValue("gzip, deflate", forHTTPHeaderField: "Accept-Encoding")
         guard let (data, _) = try? await session.data(for: req),
               let html = String(data: data, encoding: .utf8) else {
             return []
         }
-        return Self.parseKworbTotalsHtml(html)
+        let parsed = Self.parseKworbTotalsHtml(html)
+        if !parsed.isEmpty {
+            totalsByCodeCache[code] = (Date(), parsed)
+        }
+        return parsed
     }
 
     public static func parseKworbTotalsHtml(_ html: String) -> [(title: String, artist: String, trackId: String, streams: String)] {

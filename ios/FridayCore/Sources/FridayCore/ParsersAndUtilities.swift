@@ -270,7 +270,14 @@ public struct LocalIntentParser: Sendable {
             }
         }
 
-        // 5. Play music ("play Multo on Spotify", "can you play me the song Mr lover man", "play Alice by GDEE")
+        // 5. Play music ("play Multo on Spotify", "Spotify play Isa Lang by Arthur Nery", "can you play me the song Mr lover man")
+        if let spLead = captureGroup(in: raw, pattern: #"(?i)^(?:spotify|apple\s+music|youtube\s+music)\s*[,:;\-\s]+(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|song\s+)?(.+?)[\s.!?]*$"#, group: 1) {
+            let song = cleanMusicTail(spLead)
+            let app = lower.hasPrefix("apple") ? "Apple Music" : (lower.hasPrefix("youtube") ? "YouTube Music" : "Spotify")
+            if !song.isEmpty {
+                return ParsedLocalIntent(toolName: FridayToolName.playMusic, arguments: ["query": song, "app": app], reason: "App-prefixed song playback")
+            }
+        }
         if let m = captureGroups(in: raw, pattern: #"(?i)^(?:play|put\s+on|queue)\s+(?:me\s+)?(?:the\s+song\s+|a\s+song\s+|song\s+|the\s+track\s+|track\s+|music\s+)?(.+?)\s+(?:on|in|using)\s+(spotify|apple\s+music|youtube\s+music|music)(?:\s+(?:please|now|for\s+me|po))*[\s.!?]*$"#),
            m.count >= 2 {
             let song = cleanMusicTail(m[0])

@@ -19,12 +19,14 @@ public protocol FridayLocalToolDelegate: Sendable {
     func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)?
     func validSpotifyAccessToken() async -> String?
     func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async
+    func reportSpotifyDiagnostic(_ message: String) async
 }
 
 public extension FridayLocalToolDelegate {
     func currentDeviceLocation() async -> (lat: Double, lon: Double, label: String)? { nil }
     func validSpotifyAccessToken() async -> String? { nil }
     func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async {}
+    func reportSpotifyDiagnostic(_ message: String) async {}
 }
 
 /// Core cross-platform Swift reasoning orchestrator mirroring FRIDAY Android:
@@ -415,12 +417,14 @@ public actor FridayBrain {
 
             // Path A: Official Spotify PKCE Connect — TRUE hands-free automatic playback on iOS!
             if let token = await localDelegate.validSpotifyAccessToken() {
-                // First try verified official Spotify search; if Spotify search misses, fall back to verified Kworb catalog + STILL autoplay via Connect!
-                let apiFound = try? await spotifyConnect.searchTrack(query: query, accessToken: token)
+                let apiResult = await spotifyConnect.searchTrackDetailed(query: query, accessToken: token)
                 let resolvedTrack: SpotifyTrackResolved?
-                if let apiFound {
-                    resolvedTrack = apiFound
+                if let apiTrack = apiResult.track {
+                    resolvedTrack = apiTrack
                 } else {
+                    if let diag = apiResult.diagnostic {
+                        await localDelegate.reportSpotifyDiagnostic(diag)
+                    }
                     resolvedTrack = await integrations.resolveSpotifyTrack(query: query)
                 }
                 if let found = resolvedTrack {
@@ -429,11 +433,13 @@ public actor FridayBrain {
                     switch outcome {
                     case .playingNow(_, let device):
                         let devTag = device.map { " on \($0)" } ?? ""
+                        await localDelegate.reportSpotifyDiagnostic("✓ Auto-playing \"\(found.title)\"\(devTag)")
                         return ("Now playing \"\(found.title)\"\(byPart) on Spotify\(devTag).", FridayActionEffect(skipAutoSpeak: true))
                     case .needsDeviceWake:
+                        await localDelegate.reportSpotifyDiagnostic("Waking iPhone Spotify & sending Play command…")
                         await localDelegate.wakeSpotifyAndPlay(track: found)
                         return (
-                            "Waking Spotify and starting \"\(found.title)\"\(byPart).",
+                            "Waking Spotify and auto-playing \"\(found.title)\"\(byPart).",
                             FridayActionEffect(
                                 openURL: URL(string: "spotify:track:\(found.trackId)"),
                                 fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
@@ -441,6 +447,7 @@ public actor FridayBrain {
                             )
                         )
                     case .premiumRequired:
+                        await localDelegate.reportSpotifyDiagnostic("Spotify HTTP 403: Spotify Premium required for autoplay API")
                         return (
                             "Opened \"\(found.title)\"\(byPart) in Spotify (Spotify Premium is required by Spotify for automatic play control on iOS).",
                             FridayActionEffect(
@@ -449,9 +456,20 @@ public actor FridayBrain {
                                 skipAutoSpeak: true
                             )
                         )
-                    case .authExpired, .trackNotFound, .failed:
+                    case .authExpired:
+                        await localDelegate.reportSpotifyDiagnostic("Spotify token expired — tap Reconnect in Control Center")
                         return (
-                            "Opened \"\(found.title)\"\(byPart) in Spotify.",
+                            "Opened \"\(found.title)\"\(byPart) in Spotify (Spotify session expired — reconnect in Control Center for autoplay).",
+                            FridayActionEffect(
+                                openURL: URL(string: "spotify:track:\(found.trackId)"),
+                                fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
+                                skipAutoSpeak: true
+                            )
+                        )
+                    case .trackNotFound, .failed(let reason):
+                        await localDelegate.reportSpotifyDiagnostic("Spotify play fallback: \(reason)")
+                        return (
+                            "Opened \"\(found.title)\"\(byPart) in Spotify (\(reason)).",
                             FridayActionEffect(
                                 openURL: URL(string: "spotify:track:\(found.trackId)"),
                                 fallbackURL: URL(string: "https://open.spotify.com/track/\(found.trackId)"),
@@ -460,15 +478,17 @@ public actor FridayBrain {
                         )
                     }
                 }
+            } else {
+                await localDelegate.reportSpotifyDiagnostic("Spotify not connected yet — tap Connect Spotify in Control Center for automatic play.")
             }
 
-            // Path B: Zero-setup exact 22-char track resolution (Top 400 + DDG + 25k Kworb catalog)
+            // Path B: Zero-setup exact 22-char track resolution (Top 400 + 25k Kworb catalog + DDG)
             if let resolved = await integrations.resolveSpotifyTrack(query: query) {
                 let appUrl = URL(string: "spotify:track:\(resolved.trackId)")
                 let webUrl = URL(string: "https://open.spotify.com/track/\(resolved.trackId)")
                 let byPart = resolved.artist.isEmpty ? "" : " by \(resolved.artist)"
                 return (
-                    "Opened \"\(resolved.title)\"\(byPart) in Spotify. Connect Spotify in Control Center for true automatic play on iOS.",
+                    "Opened \"\(resolved.title)\"\(byPart) in Spotify. Connect Spotify in Control Center for automatic play on iOS.",
                     FridayActionEffect(openURL: appUrl, fallbackURL: webUrl, skipAutoSpeak: true)
                 )
             }

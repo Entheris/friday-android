@@ -34,6 +34,8 @@ final class FridayViewModel: ObservableObject {
     private let vault = KeychainSecretVault.shared
     private let elevenLabs = ElevenLabsClient()
     private var snapshot: FridayLocalSnapshot
+    private var spotifyWakeTask: Task<Void, Never>?
+    private var spotifyBgTaskId: UIBackgroundTaskIdentifier = .invalid
 
     init() {
         let loaded = LocalPersistenceStore.shared.load()
@@ -395,6 +397,17 @@ final class FridayViewModel: ObservableObject {
         }
     }
 
+    func testSpotifyAutoplay() {
+        submitPrompt("Play Isa Lang by Arthur Nery on Spotify")
+    }
+
+    private func endSpotifyBackgroundTask() {
+        if spotifyBgTaskId != .invalid {
+            UIApplication.shared.endBackgroundTask(spotifyBgTaskId)
+            spotifyBgTaskId = .invalid
+        }
+    }
+
     func toggleNoteDone(_ note: FridayNoteItem) {
         if let idx = notes.firstIndex(where: { $0.id == note.id }) {
             notes[idx].isDone.toggle()
@@ -526,26 +539,71 @@ extension FridayViewModel: FridayLocalToolDelegate {
         if !tokens.isExpiredOrExpiringSoon {
             return tokens.accessToken
         }
-        guard !tokens.refreshToken.isEmpty else { return nil }
+        guard !tokens.refreshToken.isEmpty else {
+            spotifyStatusMessage = "Spotify session expired — tap Reconnect Spotify in Control Center."
+            return nil
+        }
         do {
             let refreshed = try await spotifyConnect.refreshTokens(clientId: clientId, refreshToken: tokens.refreshToken)
             saveSpotifyTokens(refreshed)
             return refreshed.accessToken
         } catch {
+            spotifyStatusMessage = "Spotify token refresh failed: \(error.localizedDescription) — tap Reconnect."
             return nil
         }
     }
 
+    func reportSpotifyDiagnostic(_ message: String) async {
+        spotifyStatusMessage = message
+    }
+
     func wakeSpotifyAndPlay(track: SpotifyTrackResolved) async {
-        // After Friday opens `spotify:track:<id>` to wake cold iPhone Spotify, retry Connect playback cleanly
-        Task { [weak self] in
+        // Request real iOS background execution time so iOS does not freeze FRIDAY
+        // 100ms after opening `spotify:track:<id>`, letting PUT /v1/me/player/play fire once Spotify wakes!
+        spotifyWakeTask?.cancel()
+        endSpotifyBackgroundTask()
+        spotifyBgTaskId = UIApplication.shared.beginBackgroundTask(withName: "FridaySpotifyAutoplay") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.spotifyWakeTask?.cancel()
+                self?.endSpotifyBackgroundTask()
+            }
+        }
+        spotifyWakeTask = Task { [weak self] in
             guard let self else { return }
-            for delayNs in [1_400_000_000 as UInt64, 2_800_000_000 as UInt64] {
+            defer { self.endSpotifyBackgroundTask() }
+            let delaysNs: [UInt64] = [
+                800_000_000,
+                1_000_000_000,
+                1_300_000_000,
+                1_600_000_000,
+                2_000_000_000,
+                2_500_000_000,
+            ]
+            for delayNs in delaysNs {
+                if Task.isCancelled { return }
                 try? await Task.sleep(nanoseconds: delayNs)
+                if Task.isCancelled { return }
                 guard let token = await self.validSpotifyAccessToken() else { return }
                 let outcome = await self.spotifyConnect.playTrackUri(track: track, accessToken: token)
-                if case .playingNow = outcome { return }
+                switch outcome {
+                case .playingNow(_, let dev):
+                    let devTag = dev.map { " on \($0)" } ?? ""
+                    self.spotifyStatusMessage = "✓ Auto-playing \"\(track.title)\"\(devTag)"
+                    return
+                case .premiumRequired:
+                    self.spotifyStatusMessage = "Spotify HTTP 403: Spotify Premium is required for automatic play."
+                    return
+                case .authExpired:
+                    self.spotifyStatusMessage = "Spotify session expired — tap Reconnect in Control Center."
+                    return
+                case .needsDeviceWake:
+                    continue
+                case .trackNotFound, .failed(let reason):
+                    self.spotifyStatusMessage = "Spotify autoplay retry failed: \(reason)"
+                    return
+                }
             }
+            self.spotifyStatusMessage = "Opened \"\(track.title)\", but iPhone Spotify did not report an active Connect device yet."
         }
     }
 }
